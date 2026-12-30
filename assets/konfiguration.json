@@ -1,0 +1,6 @@
+{
+  "server": "https://paperless.r9.juroct.net",
+  "issuer": "",
+  "client_id": "paperless-app",
+  "scopes": "openid email profile offline_access"
+}
