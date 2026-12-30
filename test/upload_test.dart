@@ -14,6 +14,9 @@ import 'package:juro_paperless/upload/upload_modell.dart';
 
 class FesteAnmeldung extends Anmeldung {
   FesteAnmeldung() : super(konf: const ServerKonf(server: 'https://p.test', issuer: 'https://s.test/o/x/'));
+  int nummer = 1;
+  @override
+  int get sitzung => nummer;
   @override
   String? get token => 'tok';
 }
@@ -140,5 +143,26 @@ void main() {
     final api = apiMit((r) async => json({'results': r.url.queryParameters['checksum__iexact'] == 'abc' ? [{'id': 12}] : []}));
     expect(await api.dokumentMitPruefsumme('abc'), 12);
     expect(await api.dokumentMitPruefsumme('xyz'), isNull);
+  });
+
+  test('Kontowechsel: wartende Uploads gehen nicht unter dem neuen Konto hoch', () async {
+    final anm = FesteAnmeldung();
+    final posts = <String>[];
+    final api = PaperlessApi(anmeldung: anm, client: MockClient((r) async {
+      if (r.url.path.endsWith('post_document/')) {
+        posts.add(r.url.path);
+        anm.nummer = 2; // während des ersten Uploads wechselt das Konto
+        return json('t');
+      }
+      return json({'results': [{'status': 'STARTED'}]});
+    }));
+    final m = UploadModell(api: api, pause: Duration.zero)..hinzufuegen([datei, datei]);
+    while (m.posten.first.status != UploadStatus.fehler) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(posts, hasLength(1));
+    expect(m.posten.first.meldung, contains('Konto'));
+    expect(m.posten.last.status, UploadStatus.wartet);
   });
 }

@@ -19,12 +19,31 @@ class UploadPosten {
 /// Hochladen aus der Oberfläche (Drag & Drop, Dateiwahl): nacheinander, mit
 /// Aufgabenstatus aus Paperless.
 class UploadModell extends ChangeNotifier {
-  UploadModell({required this.api, this.pause = const Duration(seconds: 2)});
+  UploadModell({required this.api, this.pause = const Duration(seconds: 2)}) : _sitzung = api.anmeldung.sitzung;
 
   final PaperlessApi api;
   final Duration pause;
   final List<UploadPosten> posten = [];
   bool _laeuft = false;
+
+  /// Uploads gehören zum Konto der Sitzung, in der sie angelegt wurden. Nach
+  /// Abmelden oder Kontowechsel (und nach dispose) wird nichts mehr
+  /// hochgeladen.
+  final int _sitzung;
+  bool _verworfen = false;
+
+  bool get _veraltet => _verworfen || _sitzung != api.anmeldung.sitzung;
+
+  @override
+  void dispose() {
+    _verworfen = true;
+    super.dispose();
+  }
+
+  @override
+  void notifyListeners() {
+    if (!_verworfen) super.notifyListeners();
+  }
 
   /// Optionale Vorgaben für alle neuen Uploads.
   Set<int> tags = {};
@@ -49,6 +68,7 @@ class UploadModell extends ChangeNotifier {
     _laeuft = true;
     try {
       while (true) {
+        if (_veraltet) break;
         final n = posten.where((x) => x.status == UploadStatus.wartet).firstOrNull;
         if (n == null) break;
         await _einzeln(n);
@@ -62,10 +82,11 @@ class UploadModell extends ChangeNotifier {
     x.status = UploadStatus.laedtHoch;
     notifyListeners();
     try {
+      if (_veraltet) throw const ApiFehler(401, 'Abgebrochen: Konto gewechselt oder abgemeldet.');
       final id = await api.hochladen(x.pfad, tags: tags, korrespondent: korrespondent, typ: typ);
       x.status = UploadStatus.verarbeitet;
       notifyListeners();
-      final a = await aufgabeAbwarten(api, id, pause: pause);
+      final a = await aufgabeAbwarten(api, id, pause: pause, abbrechen: () => _veraltet);
       if (a.status == AufgabenStatus.erfolg) {
         x.status = UploadStatus.fertig;
         x.dokumentId = a.dokumentId;

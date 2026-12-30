@@ -11,8 +11,10 @@ Future<Aufgabe> aufgabeAbwarten(
   String id, {
   Duration pause = const Duration(seconds: 2),
   int versuche = 150,
+  bool Function()? abbrechen,
 }) async {
   for (var n = 0; n < versuche; n++) {
+    if (abbrechen?.call() ?? false) throw const ApiFehler(401, 'Abgebrochen: Konto gewechselt oder abgemeldet.');
     try {
       final a = await api.aufgabe(id);
       if (a != null && a.fertig) return a;
