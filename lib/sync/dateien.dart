@@ -231,20 +231,34 @@ class SystemDateien implements Dateien {
     final echtVorhanden = await Directory(vorhanden).resolveSymbolicLinks();
     final zProblem = await _kettenProblem(echtOrdner, echtVorhanden);
     if (zProblem != null) throw AktionVerboten(zProblem);
-    // Fehlende Zielordner einzeln anlegen und auf 0700 setzen (umask 002
-    // darf keine unsicheren Ordner erzeugen).
-    final fehlend = <String>[];
-    for (var d = zielOrdner; d != vorhanden && p.dirname(d) != d; d = p.dirname(d)) {
-      fehlend.insert(0, d);
-    }
-    for (final d in fehlend) {
-      await Directory(d).create();
-      if (!Platform.isWindows) {
-        final c = await Process.run('chmod', ['700', d]);
-        if (c.exitCode != 0) throw AktionVerboten('Zielordner konnte nicht abgesichert werden');
+    // Fehlende Zielordner einzeln mit `mkdir -m 700` (ohne -p: scheitert, wenn
+    // der Eintrag schon existiert) unter dem aufgelösten bestehenden Teil anlegen
+    // (umask 002 darf keine unsicheren Ordner erzeugen).
+    var erwartetZiel = echtVorhanden;
+    if (zielOrdner != vorhanden) {
+      for (final t in p.split(p.relative(zielOrdner, from: vorhanden))) {
+        erwartetZiel = p.join(erwartetZiel, t);
+        if (await FileSystemEntity.type(erwartetZiel, followLinks: false) != FileSystemEntityType.notFound) {
+          throw AktionVerboten('Zielordner existiert unerwartet');
+        }
+        if (Platform.isWindows) {
+          await Directory(erwartetZiel).create();
+        } else {
+          final c = await Process.run('mkdir', ['-m', '700', '--', erwartetZiel]);
+          if (c.exitCode != 0) throw AktionVerboten('Zielordner konnte nicht angelegt werden');
+          if (await FileSystemEntity.type(erwartetZiel, followLinks: false) != FileSystemEntityType.directory) {
+            throw AktionVerboten('Zielordner ist kein echtes Verzeichnis');
+          }
+          try {
+            await _pruefeEigentuemer(erwartetZiel);
+          } on FileSystemException catch (e) {
+            throw AktionVerboten(e.message);
+          }
+        }
       }
     }
     final echtZiel = await Directory(zielOrdner).resolveSymbolicLinks();
+    if (Platform.isWindows ? echtZiel.toLowerCase() != erwartetZiel.toLowerCase() : echtZiel != erwartetZiel) throw AktionVerboten('Das Ziel entspricht nicht dem erwarteten Pfad');
     if (echtZiel != echtOrdner && !_innerhalb(echtOrdner, echtZiel)) {
       throw FileSystemException('Ziel liegt ausserhalb des überwachten Ordners', nach);
     }
