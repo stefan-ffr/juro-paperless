@@ -7,17 +7,21 @@ import '../upload/upload_seite.dart';
 import 'dashboard_seite.dart';
 import 'sync_seite.dart';
 import 'einstellungen_seite.dart';
+import '../verwaltung/verwaltung_seite.dart';
 
 /// Ein Eintrag der Seitenleiste. [recht] = (Aktion, Modell); fehlt das Recht
 /// oder meldete der Server 403, bleibt der Punkt weg.
 class NavEintrag {
-  const NavEintrag(this.id, this.titel, this.icon, this.seite, {this.recht});
+  const NavEintrag(this.id, this.titel, this.icon, this.seite, {this.recht, this.sichtbar});
 
   final String id;
   final String titel;
   final IconData icon;
   final Widget Function(AppZustand) seite;
   final (String, String)? recht;
+
+  /// Eigene Sichtbarkeitsregel (statt [recht]).
+  final bool Function(AppZustand)? sichtbar;
 }
 
 final List<NavEintrag> navEintraege = [
@@ -25,6 +29,8 @@ final List<NavEintrag> navEintraege = [
   NavEintrag('dokumente', 'Dokumente', Icons.description_outlined, (z) => DokumenteSeite(zustand: z), recht: ('view', 'document')),
   NavEintrag('hochladen', 'Hochladen', Icons.upload_file_outlined, (z) => UploadSeite(zustand: z), recht: ('add', 'document')),
   NavEintrag('sync', 'Synchronisation', Icons.sync, (z) => SyncSeite(zustand: z)),
+  NavEintrag('verwaltung', 'Verwaltung', Icons.admin_panel_settings_outlined, (z) => VerwaltungSeite(zustand: z),
+      sichtbar: (z) => sichtbareRessourcen(z).isNotEmpty),
   NavEintrag('einstellungen', 'Einstellungen', Icons.settings_outlined, (z) => EinstellungenSeite(zustand: z)),
 ];
 
@@ -62,7 +68,7 @@ class _GeruestState extends State<Geruest> {
 
   List<NavEintrag> get _sichtbar => [
         for (final e in navEintraege)
-          if (e.recht == null || widget.zustand.darf(e.recht!.$1, e.recht!.$2)) e,
+          if (e.sichtbar != null ? e.sichtbar!(widget.zustand) : (e.recht == null || widget.zustand.darf(e.recht!.$1, e.recht!.$2))) e,
       ];
 
   @override
