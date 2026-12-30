@@ -238,7 +238,7 @@ void main() {
       expect(aussen.listSync(), isEmpty);
     });
 
-    test('inPrivat: für andere beschreibbarer Ordner (ohne Sticky) = kein Papierkorb, nichts bewegt', () async {
+    test('inPrivat: für andere beschreibbarer Ordner (auch mit Sticky) = kein Papierkorb, nichts bewegt', () async {
       if (Platform.isWindows) return;
       final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('inhalt');
       final s0 = a.statSync();
@@ -256,6 +256,25 @@ void main() {
       final s0 = a.statSync();
       await sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch));
       expect(Directory(p.join(ordner.path, internOrdner)).statSync().mode & 0x1ff, 0x1c0);
+    });
+
+    test('aktionVerbot: eigener, nicht offener Ordner erlaubt; 777 und 1777 verboten', () async {
+      if (Platform.isWindows) return;
+      await Process.run('chmod', ['700', ordner.path]);
+      expect(await sd.aktionVerbot(ordner.path), isNull);
+      for (final m in ['777', '1777', '770', '702']) {
+        await Process.run('chmod', [m, ordner.path]);
+        expect(await sd.aktionVerbot(ordner.path), isNotNull, reason: m);
+      }
+    });
+
+    test('Basisordner: Verknüpfung statt Verzeichnis wird abgelehnt, nichts verändert', () async {
+      if (Platform.isWindows) return;
+      Link(p.join(ordner.path, internOrdner)).createSync(aussen.path);
+      final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('x');
+      final s0 = a.statSync();
+      await expectLater(sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch)), throwsA(isA<FileSystemException>()));
+      expect(a.existsSync(), isTrue);
     });
   });
 }

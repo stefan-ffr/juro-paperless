@@ -31,6 +31,10 @@ class FakeDateien implements Dateien {
   final List<String> kopien = [];
   bool verschiebenKaputt = false;
   bool quarantaene = false;
+  String? verbot;
+  @override
+  Future<String?> aktionVerbot(String ordner) async => verbot;
+
   void Function()? beiVerschieben;
   late final Directory tmp = Directory.systemTemp.createTempSync('fake');
 
@@ -284,6 +288,21 @@ void main() {
     expect(speicher.alle('p.test|1').single.meldung, allOf(contains(q), contains('Datei verändert')));
     expect(e.meldungen.any((m) => m.fehler && m.text.contains(q)), isTrue);
   });
+
+  for (final a in [AktionDanach.papierkorb, AktionDanach.erledigt]) {
+    test('Unsicherer Ordner ($a): keine Aktion, Upload ging, Datei bleibt, Hinweis', () async {
+      dateien.verbot = 'Der Ordner ist für andere Benutzer beschreibbar';
+      final e = engine();
+      await e.ordnerSpeichern(ordner(aktion: a));
+      dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
+      await durchlauf(e);
+      expect(dateien.dateien.keys, ['$ordnerPfad/a.pdf']);
+      expect(dateien.verschoben, isEmpty);
+      expect(korb.pfade, isEmpty);
+      expect(server.posts, greaterThan(0));
+      expect(speicher.alle('p.test|1').single.meldung, contains('bleibt liegen'));
+    });
+  }
 
   test('Aktion nur, wenn der Server das Dokument gerade bestätigt (GET vor dem Verschieben)', () async {
     final e = engine();

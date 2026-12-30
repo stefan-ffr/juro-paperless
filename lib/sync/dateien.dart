@@ -63,6 +63,11 @@ abstract class Dateien {
   /// an den System-Papierkorb gehen: Ein Pfadaustausch im überwachten Ordner
   /// wirkt dann nicht mehr.
   Future<String> inPrivat(String von, {required String ordner, required DateiInfo erwartet});
+
+  /// Gibt es für diesen überwachten Ordner KEINE Aktion danach (weder
+  /// Papierkorb noch «Erledigt»)? null = erlaubt, sonst der Grund. Hochladen
+  /// ist davon unberührt.
+  Future<String?> aktionVerbot(String ordner);
 }
 
 /// Die Datei liegt nach dem Verschieben in [pfad] und weicht von der Erwartung
@@ -242,20 +247,32 @@ class SystemDateien implements Dateien {
       throw FileSystemException('Privater Basisordner ist kein echtes Verzeichnis', basis.path);
     }
     if (!Platform.isWindows) {
+      // Erst Besitzer prüfen (ohne chmod an fremden Ordnern), dann Modus setzen.
+      await _pruefeEigentuemer(basis.path);
       final c = await Process.run('chmod', ['700', basis.path]);
       if (c.exitCode != 0) throw FileSystemException('chmod fehlgeschlagen', basis.path);
       if (basis.statSync().mode & 0x1ff != 0x1c0) throw FileSystemException('Basisordner hat nicht den Modus 0700', basis.path);
-      await _pruefeEigentuemer(basis.path);
     }
     return basis;
   }
 
-  /// Ist der überwachte Ordner für Gruppe/andere beschreibbar (ohne Sticky-Bit)?
-  /// Dann gibt es keinen Papierkorb. Windows: ACL-Prüfung nicht umgesetzt (SICHERHEIT.md).
-  Future<bool> _fremdBeschreibbar(String echtOrdner) async {
-    if (Platform.isWindows) return false;
-    final m = Directory(echtOrdner).statSync().mode;
-    return m & 0x12 != 0 && m & 0x200 == 0;
+  /// Keine Aktion danach, wenn der überwachte Ordner nicht dem aktuellen
+  /// Benutzer (oder root) gehört oder für Gruppe/andere beschreibbar ist
+  /// (auch mit Sticky-Bit). Windows: ACL-Prüfung nicht umgesetzt (SICHERHEIT.md).
+  @override
+  Future<String?> aktionVerbot(String ordner) async {
+    if (Platform.isWindows) return null;
+    try {
+      final echt = await Directory(ordner).resolveSymbolicLinks();
+      if (Directory(echt).statSync().mode & 0x12 != 0) return 'Der Ordner ist für andere Benutzer beschreibbar';
+      final b = Platform.isMacOS ? ['-f', '%u', echt] : ['-c', '%u', echt];
+      final besitzer = (await Process.run('stat', b)).stdout.toString().trim();
+      final ich = (await Process.run('id', ['-u'])).stdout.toString().trim();
+      if (besitzer != ich && besitzer != '0') return 'Der Ordner gehört einem anderen Benutzer';
+      return null;
+    } on Exception {
+      return 'Der Ordner konnte nicht geprüft werden';
+    }
   }
 
   /// Frischer, zufällig benannter Ordner (mkdtemp) unter [internOrdner],
@@ -293,9 +310,8 @@ class SystemDateien implements Dateien {
   @override
   Future<String> inPrivat(String von, {required String ordner, required DateiInfo erwartet}) async {
     final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
-    if (await _fremdBeschreibbar(echtOrdner)) {
-      throw const PapierkorbNichtVerfuegbar('Der Ordner ist für andere Benutzer beschreibbar');
-    }
+    final verbot = await aktionVerbot(echtOrdner);
+    if (verbot != null) throw PapierkorbNichtVerfuegbar(verbot);
     final dir = await _privaterOrdner(echtOrdner);
     final String neu;
     try {

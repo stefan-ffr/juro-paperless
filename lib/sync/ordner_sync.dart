@@ -424,6 +424,12 @@ class OrdnerSync extends ChangeNotifier {
       return;
     }
     if (!_gueltig) return;
+    // Unsicherer Ordner: keine Aktion (weder Papierkorb noch «Erledigt»), die Datei bleibt liegen.
+    final verbot = await dateien.aktionVerbot(o.pfad);
+    if (verbot != null) {
+      _hinweis(e, '$verbot; die Datei bleibt liegen.');
+      return;
+    }
     final info = await dateien.info(e.pfad, ordner: o.pfad);
     if (info == null || info.groesse != e.groesse || info.mtime != e.mtime) return;
     final erwartet = DateiInfo(e.groesse, e.mtime);

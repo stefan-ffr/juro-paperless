@@ -16,13 +16,18 @@ Abgedeckt:
   Es wird nie endgültig gelöscht; bei Abweichungen bleibt die Datei in Quarantäne und der Pfad
   steht in der Meldung.
 - Der Basisordner `.juro-paperless-intern` ist 0700, gehört dem Benutzer und ist ein echtes Verzeichnis.
-  Ist der überwachte Ordner für Gruppe/andere beschreibbar (ohne Sticky-Bit), gibt es keinen Papierkorb,
-  die Datei geht stattdessen nach «Erledigt» mit Hinweis (Windows: ACL-Prüfung des Ordners nicht umgesetzt).
+  Gehört der überwachte Ordner jemand anderem (ausser root) oder ist er für Gruppe/andere beschreibbar
+  (auch mit Sticky-Bit), gibt es KEINE Aktion danach (weder Papierkorb noch «Erledigt»): Die Datei bleibt
+  liegen, die App zeigt einen Hinweis; Hochladen geht weiter. Windows: ACL-Prüfung nicht umgesetzt.
 - Weicht die Datei nach dem Verschieben ab, bleibt sie in Quarantäne; der Pfad steht in der Meldung.
 - Aktionen laufen nur nach serverseitiger Bestätigung des Dokuments; Kontowechsel verwerfen die Warteschlange.
 - Papierkorb-Aufrufe übergeben Pfade nur als Argument bzw. Umgebungsvariable, nie im Skripttext.
 
 Nicht abgedeckt (Restrisiko):
+
+- Descriptor-basierte Operationen (`openat`/`renameat`/`unlinkat` mit `O_NOFOLLOW`-Verzeichnisdeskriptoren,
+  Windows-Handle-Rename) fehlen bewusst; die Ordnerprüfung oben (Besitzer, nicht beschreibbar für andere)
+  ersetzt sie für das Bedrohungsmodell «Angreifer im eigenen Ordner».
 
 - Zwischen der letzten Pfadprüfung und `rename` bleibt ein winziges Zeitfenster. Handle-basiertes
   Umbenennen (`renameat` mit Verzeichnisdeskriptoren, Windows-Handle-Rename) ist nicht gebaut: Der
