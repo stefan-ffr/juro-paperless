@@ -16,9 +16,10 @@ Abgedeckt:
   Es wird nie endgültig gelöscht; bei Abweichungen bleibt die Datei in Quarantäne und der Pfad
   steht in der Meldung.
 - Der Basisordner `.juro-paperless-intern` ist 0700, gehört dem Benutzer und ist ein echtes Verzeichnis.
-  Gehört der überwachte Ordner jemand anderem (ausser root) oder ist er für Gruppe/andere beschreibbar
-  (auch mit Sticky-Bit), gibt es KEINE Aktion danach (weder Papierkorb noch «Erledigt»): Die Datei bleibt
-  liegen, die App zeigt einen Hinweis; Hochladen geht weiter. Windows: ACL-Prüfung nicht umgesetzt.
+  Gehört ein Ordner auf dem Weg vom überwachten Ordner bis zum Elternordner der Datei (und der bestehende
+  Teil des Ziels «Erledigt/…») jemand anderem (ausser root), ist eine Verknüpfung oder für Gruppe/andere
+  beschreibbar (auch mit Sticky-Bit), gibt es KEINE Aktion danach (weder Papierkorb noch «Erledigt»): Die Datei bleibt
+  liegen, nie Rückfall auf «Erledigt» (`AktionVerboten`, Prüfung in `verschieben()` selbst), die App zeigt einen Hinweis; Hochladen geht weiter. Windows: ACL-Prüfung nicht umgesetzt.
 - Weicht die Datei nach dem Verschieben ab, bleibt sie in Quarantäne; der Pfad steht in der Meldung.
 - Aktionen laufen nur nach serverseitiger Bestätigung des Dokuments; Kontowechsel verwerfen die Warteschlange.
 - Papierkorb-Aufrufe übergeben Pfade nur als Argument bzw. Umgebungsvariable, nie im Skripttext.

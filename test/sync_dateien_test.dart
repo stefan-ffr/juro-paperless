@@ -172,7 +172,7 @@ void main() {
     test('Verschieben: «Erledigt» als Symlink nach aussen wird abgelehnt, Datei bleibt', () async {
       final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('x');
       Link(p.join(ordner.path, 'Erledigt')).createSync(aussen.path);
-      await expectLater(sd.verschieben(a.path, p.join(ordner.path, 'Erledigt', 'a.pdf'), ordner: ordner.path), throwsA(isA<FileSystemException>()));
+      await expectLater(sd.verschieben(a.path, p.join(ordner.path, 'Erledigt', 'a.pdf'), ordner: ordner.path), throwsA(anyOf(isA<FileSystemException>(), isA<AktionVerboten>())));
       expect(a.existsSync(), isTrue);
       expect(aussen.listSync(), isEmpty);
     });
@@ -180,7 +180,7 @@ void main() {
     test('Verschieben: ein Symlink als Quelle wird abgelehnt', () async {
       final ziel = File(p.join(aussen.path, 'z.pdf'))..writeAsStringSync('x');
       final link = Link(p.join(ordner.path, 'l.pdf'))..createSync(ziel.path);
-      await expectLater(sd.verschieben(link.path, p.join(ordner.path, 'Erledigt', 'l.pdf'), ordner: ordner.path), throwsA(isA<FileSystemException>()));
+      await expectLater(sd.verschieben(link.path, p.join(ordner.path, 'Erledigt', 'l.pdf'), ordner: ordner.path), throwsA(anyOf(isA<FileSystemException>(), isA<AktionVerboten>())));
       expect(ziel.existsSync(), isTrue);
     });
 
@@ -189,7 +189,7 @@ void main() {
       final fremd = File(p.join(aussen.path, 'b.pdf'))..writeAsStringSync('fremd');
       Link(p.join(ordner.path, 'sub')).createSync(aussen.path);
       await expectLater(sd.verschieben(p.join(ordner.path, 'sub', 'b.pdf'), p.join(ordner.path, 'Erledigt', 'b.pdf'), ordner: ordner.path),
-          throwsA(isA<FileSystemException>()));
+          throwsA(anyOf(isA<FileSystemException>(), isA<AktionVerboten>())));
       expect(fremd.existsSync(), isTrue);
     });
 
@@ -199,7 +199,7 @@ void main() {
       final erwartet = DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch);
       a.writeAsStringSync('geändert und länger');
       await expectLater(sd.verschieben(a.path, p.join(ordner.path, 'Erledigt', 'a.pdf'), ordner: ordner.path, erwartet: erwartet),
-          throwsA(isA<FileSystemException>()));
+          throwsA(anyOf(isA<FileSystemException>(), isA<AktionVerboten>())));
       expect(a.existsSync(), isTrue);
     });
 
@@ -217,12 +217,12 @@ void main() {
 
     test('inPrivat: veränderte Datei oder Symlink bewegt nichts', () async {
       final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('inhalt');
-      await expectLater(sd.inPrivat(a.path, ordner: ordner.path, erwartet: const DateiInfo(1, 1)), throwsA(isA<FileSystemException>()));
+      await expectLater(sd.inPrivat(a.path, ordner: ordner.path, erwartet: const DateiInfo(1, 1)), throwsA(anyOf(isA<FileSystemException>(), isA<AktionVerboten>())));
       expect(a.existsSync(), isTrue);
       if (Platform.isWindows) return;
       final ziel = File(p.join(aussen.path, 'z.pdf'))..writeAsStringSync('x');
       final link = Link(p.join(ordner.path, 'l.pdf'))..createSync(ziel.path);
-      await expectLater(sd.inPrivat(link.path, ordner: ordner.path, erwartet: const DateiInfo(1, 1)), throwsA(isA<FileSystemException>()));
+      await expectLater(sd.inPrivat(link.path, ordner: ordner.path, erwartet: const DateiInfo(1, 1)), throwsA(anyOf(isA<FileSystemException>(), isA<AktionVerboten>())));
       expect(ziel.existsSync(), isTrue);
       expect(link.existsSync(), isTrue);
     });
@@ -233,18 +233,18 @@ void main() {
       final s0 = a.statSync();
       Link(p.join(ordner.path, internOrdner)).createSync(aussen.path);
       await expectLater(sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch)),
-          throwsA(isA<FileSystemException>()));
+          throwsA(anyOf(isA<FileSystemException>(), isA<AktionVerboten>())));
       expect(a.existsSync(), isTrue);
       expect(aussen.listSync(), isEmpty);
     });
 
-    test('inPrivat: für andere beschreibbarer Ordner (auch mit Sticky) = kein Papierkorb, nichts bewegt', () async {
+    test('inPrivat: für andere beschreibbarer Ordner (auch mit Sticky) = AktionVerboten, nichts bewegt', () async {
       if (Platform.isWindows) return;
       final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('inhalt');
       final s0 = a.statSync();
       await Process.run('chmod', ['777', ordner.path]);
       await expectLater(sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch)),
-          throwsA(isA<PapierkorbNichtVerfuegbar>()));
+          throwsA(isA<AktionVerboten>()));
       expect(a.existsSync(), isTrue);
     });
 
@@ -258,14 +258,35 @@ void main() {
       expect(Directory(p.join(ordner.path, internOrdner)).statSync().mode & 0x1ff, 0x1c0);
     });
 
-    test('aktionVerbot: eigener, nicht offener Ordner erlaubt; 777 und 1777 verboten', () async {
+    test('aktionVerbot: Kette Ordner bis Elternordner; offener Ordner oder Unterordner verboten', () async {
       if (Platform.isWindows) return;
-      await Process.run('chmod', ['700', ordner.path]);
-      expect(await sd.aktionVerbot(ordner.path), isNull);
-      for (final m in ['777', '1777', '770', '702']) {
-        await Process.run('chmod', [m, ordner.path]);
-        expect(await sd.aktionVerbot(ordner.path), isNotNull, reason: m);
+      final sub = Directory(p.join(ordner.path, 'sub', 'tief'))..createSync(recursive: true);
+      final f = File(p.join(sub.path, 'a.pdf'))..writeAsStringSync('x');
+      for (final d in [ordner.path, p.join(ordner.path, 'sub'), p.join(ordner.path, 'sub', 'tief')]) {
+        await Process.run('chmod', ['700', ordner.path, p.join(ordner.path, 'sub'), sub.path]);
+        expect(await sd.aktionVerbot(f.path, ordner: ordner.path), isNull);
+        for (final m in ['777', '1777', '770', '702']) {
+          await Process.run('chmod', [m, d]);
+          expect(await sd.aktionVerbot(f.path, ordner: ordner.path), isNotNull, reason: '$d $m');
+        }
       }
+    });
+
+    test('verschieben: offener Unterordner = AktionVerboten, nichts bewegt; auch bestehendes Ziel', () async {
+      if (Platform.isWindows) return;
+      final sub = Directory(p.join(ordner.path, 'sub'))..createSync();
+      final f = File(p.join(sub.path, 'a.pdf'))..writeAsStringSync('x');
+      await Process.run('chmod', ['777', sub.path]);
+      await expectLater(sd.verschieben(f.path, p.join(ordner.path, 'Erledigt', 'sub', 'a.pdf'), ordner: ordner.path), throwsA(isA<AktionVerboten>()));
+      expect(f.existsSync(), isTrue);
+      await Process.run('chmod', ['700', sub.path]);
+      final ziel = Directory(p.join(ordner.path, 'Erledigt'))..createSync();
+      await Process.run('chmod', ['775', ziel.path]);
+      await expectLater(sd.verschieben(f.path, p.join(ziel.path, 'a.pdf'), ordner: ordner.path), throwsA(isA<AktionVerboten>()));
+      expect(f.existsSync(), isTrue);
+      await Process.run('chmod', ['700', ziel.path]);
+      await sd.verschieben(f.path, p.join(ziel.path, 'a.pdf'), ordner: ordner.path);
+      expect(f.existsSync(), isFalse);
     });
 
     test('Basisordner: Verknüpfung statt Verzeichnis wird abgelehnt, nichts verändert', () async {
@@ -273,7 +294,7 @@ void main() {
       Link(p.join(ordner.path, internOrdner)).createSync(aussen.path);
       final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('x');
       final s0 = a.statSync();
-      await expectLater(sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch)), throwsA(isA<FileSystemException>()));
+      await expectLater(sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch)), throwsA(anyOf(isA<FileSystemException>(), isA<AktionVerboten>())));
       expect(a.existsSync(), isTrue);
     });
   });

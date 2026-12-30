@@ -425,7 +425,7 @@ class OrdnerSync extends ChangeNotifier {
     }
     if (!_gueltig) return;
     // Unsicherer Ordner: keine Aktion (weder Papierkorb noch «Erledigt»), die Datei bleibt liegen.
-    final verbot = await dateien.aktionVerbot(o.pfad);
+    final verbot = await dateien.aktionVerbot(e.pfad, ordner: o.pfad);
     if (verbot != null) {
       _hinweis(e, '$verbot; die Datei bleibt liegen.');
       return;
@@ -472,6 +472,18 @@ class OrdnerSync extends ChangeNotifier {
         case AktionDanach.liegenLassen:
           break;
       }
+    } on AktionVerboten catch (v) {
+      // Regel verbietet die Aktion: nie Rückfall auf «Erledigt». Lag die Datei
+      // schon im privaten Ordner, zurücklegen; sonst bleibt sie liegen.
+      var ort = '';
+      if (privat != null) {
+        try {
+          await dateien.verschieben(privat, e.pfad, ordner: o.pfad, erwartet: erwartet);
+        } catch (_) {
+          ort = ' Die Datei liegt zur Sicherheit in: $privat';
+        }
+      }
+      _hinweis(e, '${v.grund}; die Datei bleibt liegen.$ort');
     } on QuarantaeneFehler catch (q) {
       // Nicht zurückführen: Die Datei bleibt in Quarantäne, Pfad und Abweichung werden gemeldet.
       e.meldung = 'Übertragen, aber die Datei wurde nicht in den Papierkorb gelegt (${q.grund}). Sie liegt zur Sicherheit in: ${q.pfad}';

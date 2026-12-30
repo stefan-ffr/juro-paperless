@@ -31,9 +31,10 @@ class FakeDateien implements Dateien {
   final List<String> kopien = [];
   bool verschiebenKaputt = false;
   bool quarantaene = false;
+  Exception? verschiebenFehler;
   String? verbot;
   @override
-  Future<String?> aktionVerbot(String ordner) async => verbot;
+  Future<String?> aktionVerbot(String datei, {required String ordner}) async => verbot;
 
   void Function()? beiVerschieben;
   late final Directory tmp = Directory.systemTemp.createTempSync('fake');
@@ -64,6 +65,11 @@ class FakeDateien implements Dateien {
     if (d == null || DateiInfo(d.$1.length, d.$2) != erwartet) throw const FileSystemException('weg');
     final neu = p.join(ordner, internOrdner, 'v1', p.basename(von));
     dateien[neu] = dateien.remove(von)!;
+    if (verschiebenFehler != null) {
+      dateien[von] = dateien[neu]!;
+      dateien.remove(neu);
+      throw verschiebenFehler!;
+    }
     if (quarantaene) throw QuarantaeneFehler(neu, 'Datei verändert');
     return neu;
   }
@@ -303,6 +309,19 @@ void main() {
       expect(speicher.alle('p.test|1').single.meldung, contains('bleibt liegen'));
     });
   }
+
+  test('AktionVerboten aus inPrivat: kein Rückfall auf «Erledigt», Datei bleibt, Hinweis', () async {
+    korb.kaputt = true;
+    dateien.verschiebenFehler = const AktionVerboten('Ein Ordner im Pfad ist für andere Benutzer beschreibbar');
+    final e = engine();
+    await e.ordnerSpeichern(ordner(aktion: AktionDanach.papierkorb));
+    dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
+    await durchlauf(e);
+    expect(dateien.verschoben, isEmpty);
+    expect(dateien.dateien.keys, ['$ordnerPfad/a.pdf']);
+    expect(korb.pfade, isEmpty);
+    expect(speicher.alle('p.test|1').single.meldung, contains('bleibt liegen'));
+  });
 
   test('Aktion nur, wenn der Server das Dokument gerade bestätigt (GET vor dem Verschieben)', () async {
     final e = engine();

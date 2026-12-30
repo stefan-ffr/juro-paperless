@@ -64,10 +64,20 @@ abstract class Dateien {
   /// wirkt dann nicht mehr.
   Future<String> inPrivat(String von, {required String ordner, required DateiInfo erwartet});
 
-  /// Gibt es für diesen überwachten Ordner KEINE Aktion danach (weder
-  /// Papierkorb noch «Erledigt»)? null = erlaubt, sonst der Grund. Hochladen
-  /// ist davon unberührt.
-  Future<String?> aktionVerbot(String ordner);
+  /// Gibt es für diese Datei KEINE Aktion danach (weder Papierkorb noch
+  /// «Erledigt»)? null = erlaubt, sonst der Grund. Hochladen ist davon
+  /// unberührt. Dieselbe Prüfung läuft in [verschieben] selbst.
+  Future<String?> aktionVerbot(String datei, {required String ordner});
+}
+
+/// Die Sicherheitsregel verbietet die Aktion danach: die Datei bleibt liegen,
+/// KEIN Rückfall auf «Erledigt».
+class AktionVerboten implements Exception {
+  const AktionVerboten(this.grund);
+  final String grund;
+
+  @override
+  String toString() => grund;
 }
 
 /// Die Datei liegt nach dem Verschieben in [pfad] und weicht von der Erwartung
@@ -213,12 +223,22 @@ class SystemDateien implements Dateien {
   Future<String> verschieben(String von, String nach, {required String ordner, DateiInfo? erwartet}) async {
     final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
     final zielOrdner = p.dirname(nach);
+    // Vor dem Anlegen: der bestehende Teil des Ziels muss die Regel erfüllen.
+    var vorhanden = zielOrdner;
+    while (!await Directory(vorhanden).exists() && p.dirname(vorhanden) != vorhanden) {
+      vorhanden = p.dirname(vorhanden);
+    }
+    final echtVorhanden = await Directory(vorhanden).resolveSymbolicLinks();
+    final zProblem = await _kettenProblem(echtOrdner, echtVorhanden);
+    if (zProblem != null) throw AktionVerboten(zProblem);
     await Directory(zielOrdner).create(recursive: true);
     final echtZiel = await Directory(zielOrdner).resolveSymbolicLinks();
     if (echtZiel != echtOrdner && !_innerhalb(echtOrdner, echtZiel)) {
       throw FileSystemException('Ziel liegt ausserhalb des überwachten Ordners', nach);
     }
     final echtVon = await _quelle(von, echtOrdner, erwartet);
+    final qProblem = await _kettenProblem(echtOrdner, p.dirname(echtVon));
+    if (qProblem != null) throw AktionVerboten(qProblem);
     var ziel = p.join(echtZiel, p.basename(nach));
     var n = 2;
     while (await FileSystemEntity.type(ziel, followLinks: false) != FileSystemEntityType.notFound) {
@@ -256,21 +276,48 @@ class SystemDateien implements Dateien {
     return basis;
   }
 
-  /// Keine Aktion danach, wenn der überwachte Ordner nicht dem aktuellen
-  /// Benutzer (oder root) gehört oder für Gruppe/andere beschreibbar ist
-  /// (auch mit Sticky-Bit). Windows: ACL-Prüfung nicht umgesetzt (SICHERHEIT.md).
-  @override
-  Future<String?> aktionVerbot(String ordner) async {
+  /// Prüft jedes Verzeichnis von [von] (aufgelöster überwachter Ordner) bis
+  /// [bis] (aufgelöst, innerhalb): echtes Verzeichnis (lstat, keine
+  /// Verknüpfung), Besitzer = Benutzer oder root, für Gruppe/andere nicht
+  /// beschreibbar (auch nicht mit Sticky-Bit). Windows: ACL-Prüfung nicht
+  /// umgesetzt (SICHERHEIT.md). Liefert den Grund oder null.
+  Future<String?> _kettenProblem(String von, String bis) async {
     if (Platform.isWindows) return null;
     try {
-      final echt = await Directory(ordner).resolveSymbolicLinks();
-      if (Directory(echt).statSync().mode & 0x12 != 0) return 'Der Ordner ist für andere Benutzer beschreibbar';
-      final b = Platform.isMacOS ? ['-f', '%u', echt] : ['-c', '%u', echt];
-      final besitzer = (await Process.run('stat', b)).stdout.toString().trim();
+      final teile = <String>[von];
+      if (bis != von) {
+        if (!p.isWithin(von, bis)) return 'Der Ordner liegt ausserhalb des überwachten Ordners';
+        var akt = von;
+        for (final t in p.split(p.relative(bis, from: von))) {
+          akt = p.join(akt, t);
+          teile.add(akt);
+        }
+      }
+      for (final d in teile) {
+        if (FileSystemEntity.typeSync(d, followLinks: false) != FileSystemEntityType.directory) {
+          return 'Ein Ordner im Pfad ist eine Verknüpfung oder fehlt';
+        }
+        if (FileStat.statSync(d).mode & 0x12 != 0) return 'Ein Ordner im Pfad ist für andere Benutzer beschreibbar';
+      }
       final ich = (await Process.run('id', ['-u'])).stdout.toString().trim();
-      if (besitzer != ich && besitzer != '0') return 'Der Ordner gehört einem anderen Benutzer';
+      final r = await Process.run('stat', [Platform.isMacOS ? '-f' : '-c', '%u', ...teile]);
+      if (r.exitCode != 0) return 'Der Ordner konnte nicht geprüft werden';
+      final ids = r.stdout.toString().trim().split('\n');
+      if (ids.length != teile.length) return 'Der Ordner konnte nicht geprüft werden';
+      if (ids.any((i) => i.trim() != ich && i.trim() != '0')) return 'Ein Ordner im Pfad gehört einem anderen Benutzer';
       return null;
     } on Exception {
+      return 'Der Ordner konnte nicht geprüft werden';
+    }
+  }
+
+  @override
+  Future<String?> aktionVerbot(String datei, {required String ordner}) async {
+    try {
+      final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
+      final echtDatei = await File(datei).resolveSymbolicLinks();
+      return await _kettenProblem(echtOrdner, p.dirname(echtDatei));
+    } on FileSystemException {
       return 'Der Ordner konnte nicht geprüft werden';
     }
   }
@@ -310,8 +357,8 @@ class SystemDateien implements Dateien {
   @override
   Future<String> inPrivat(String von, {required String ordner, required DateiInfo erwartet}) async {
     final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
-    final verbot = await aktionVerbot(echtOrdner);
-    if (verbot != null) throw PapierkorbNichtVerfuegbar(verbot);
+    final verbot = await aktionVerbot(von, ordner: ordner);
+    if (verbot != null) throw AktionVerboten(verbot);
     final dir = await _privaterOrdner(echtOrdner);
     final String neu;
     try {
