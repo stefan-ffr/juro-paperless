@@ -15,6 +15,10 @@ Abgedeckt:
   dort erneut geprüft und direkt vor dem Aufruf nochmals; nur dieser Pfad geht an den Papierkorb.
   Es wird nie endgültig gelöscht; bei Abweichungen bleibt die Datei in Quarantäne und der Pfad
   steht in der Meldung.
+- Der Basisordner `.juro-paperless-intern` ist 0700, gehört dem Benutzer und ist ein echtes Verzeichnis.
+  Ist der überwachte Ordner für Gruppe/andere beschreibbar (ohne Sticky-Bit), gibt es keinen Papierkorb,
+  die Datei geht stattdessen nach «Erledigt» mit Hinweis (Windows: ACL-Prüfung des Ordners nicht umgesetzt).
+- Weicht die Datei nach dem Verschieben ab, bleibt sie in Quarantäne; der Pfad steht in der Meldung.
 - Aktionen laufen nur nach serverseitiger Bestätigung des Dokuments; Kontowechsel verwerfen die Warteschlange.
 - Papierkorb-Aufrufe übergeben Pfade nur als Argument bzw. Umgebungsvariable, nie im Skripttext.
 

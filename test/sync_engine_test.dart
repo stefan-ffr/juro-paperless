@@ -30,6 +30,7 @@ class FakeDateien implements Dateien {
   final List<(String, String)> verschoben = [];
   final List<String> kopien = [];
   bool verschiebenKaputt = false;
+  bool quarantaene = false;
   void Function()? beiVerschieben;
   late final Directory tmp = Directory.systemTemp.createTempSync('fake');
 
@@ -59,6 +60,7 @@ class FakeDateien implements Dateien {
     if (d == null || DateiInfo(d.$1.length, d.$2) != erwartet) throw const FileSystemException('weg');
     final neu = p.join(ordner, internOrdner, 'v1', p.basename(von));
     dateien[neu] = dateien.remove(von)!;
+    if (quarantaene) throw QuarantaeneFehler(neu, 'Datei verändert');
     return neu;
   }
 
@@ -267,6 +269,20 @@ void main() {
     await durchlauf(e);
     expect(dateien.dateien.keys.where((k) => k.endsWith('/a.pdf')), isNotEmpty, reason: 'nie gelöscht');
     expect(e.meldungen.any((m) => m.fehler && m.text.contains(internOrdner)), isTrue, reason: 'Quarantäne-Pfad wird gemeldet');
+  });
+
+  test('Abweichung erst nach dem rename: Quarantäne, Pfad gemeldet, nicht zurückgeführt, nicht im Papierkorb', () async {
+    dateien.quarantaene = true;
+    final e = engine();
+    await e.ordnerSpeichern(ordner(aktion: AktionDanach.papierkorb));
+    dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
+    await durchlauf(e);
+    final q = '$ordnerPfad/$internOrdner/v1/a.pdf';
+    expect(dateien.dateien.containsKey(q), isTrue);
+    expect(dateien.dateien.containsKey('$ordnerPfad/a.pdf'), isFalse);
+    expect(korb.pfade, isEmpty);
+    expect(speicher.alle('p.test|1').single.meldung, allOf(contains(q), contains('Datei verändert')));
+    expect(e.meldungen.any((m) => m.fehler && m.text.contains(q)), isTrue);
   });
 
   test('Aktion nur, wenn der Server das Dokument gerade bestätigt (GET vor dem Verschieben)', () async {

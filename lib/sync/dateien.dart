@@ -65,6 +65,17 @@ abstract class Dateien {
   Future<String> inPrivat(String von, {required String ordner, required DateiInfo erwartet});
 }
 
+/// Die Datei liegt nach dem Verschieben in [pfad] und weicht von der Erwartung
+/// ab: Quarantäne, nicht zurückführen, nicht in den Papierkorb.
+class QuarantaeneFehler implements Exception {
+  const QuarantaeneFehler(this.pfad, this.grund);
+  final String pfad;
+  final String grund;
+
+  @override
+  String toString() => '$grund: $pfad';
+}
+
 /// Privater Unterordner für Dateien, die gerade in den Papierkorb wandern.
 /// Beginnt mit einem Punkt und wird deshalb nie überwacht.
 const internOrdner = '.juro-paperless-intern';
@@ -213,15 +224,45 @@ class SystemDateien implements Dateien {
     return ziel;
   }
 
+  Future<void> _pruefeEigentuemer(String pfad) async {
+    final ich = await Process.run('id', ['-u']);
+    final b = Platform.isMacOS ? ['-f', '%u', pfad] : ['-c', '%u', pfad];
+    final besitzer = await Process.run('stat', b);
+    if (ich.exitCode != 0 || besitzer.exitCode != 0 || '${ich.stdout}'.trim() != '${besitzer.stdout}'.trim()) {
+      throw FileSystemException('Besitzer ist nicht der aktuelle Benutzer', pfad);
+    }
+  }
+
+  /// Basisordner [internOrdner]: echtes Verzeichnis, Besitzer = Benutzer,
+  /// 0700 (für Gruppe und andere weder les- noch beschreibbar).
+  Future<Directory> _basis(String echtOrdner) async {
+    final basis = Directory(p.join(echtOrdner, internOrdner));
+    if (await FileSystemEntity.type(basis.path, followLinks: false) == FileSystemEntityType.notFound) await basis.create();
+    if (await FileSystemEntity.type(basis.path, followLinks: false) != FileSystemEntityType.directory) {
+      throw FileSystemException('Privater Basisordner ist kein echtes Verzeichnis', basis.path);
+    }
+    if (!Platform.isWindows) {
+      final c = await Process.run('chmod', ['700', basis.path]);
+      if (c.exitCode != 0) throw FileSystemException('chmod fehlgeschlagen', basis.path);
+      if (basis.statSync().mode & 0x1ff != 0x1c0) throw FileSystemException('Basisordner hat nicht den Modus 0700', basis.path);
+      await _pruefeEigentuemer(basis.path);
+    }
+    return basis;
+  }
+
+  /// Ist der überwachte Ordner für Gruppe/andere beschreibbar (ohne Sticky-Bit)?
+  /// Dann gibt es keinen Papierkorb. Windows: ACL-Prüfung nicht umgesetzt (SICHERHEIT.md).
+  Future<bool> _fremdBeschreibbar(String echtOrdner) async {
+    if (Platform.isWindows) return false;
+    final m = Directory(echtOrdner).statSync().mode;
+    return m & 0x12 != 0 && m & 0x200 == 0;
+  }
+
   /// Frischer, zufällig benannter Ordner (mkdtemp) unter [internOrdner],
   /// verifiziert: echtes Verzeichnis, Besitzer = aktueller Benutzer, Modus 0700
   /// (Windows: ACL nur für den Benutzer). Sonst Abbruch.
   Future<Directory> _privaterOrdner(String echtOrdner) async {
-    final basis = Directory(p.join(echtOrdner, internOrdner));
-    if (await FileSystemEntity.type(basis.path, followLinks: false) == FileSystemEntityType.link) {
-      throw FileSystemException('Privater Ordner ist eine Verknüpfung', basis.path);
-    }
-    await basis.create(recursive: true);
+    final basis = await _basis(echtOrdner);
     final dir = await basis.createTemp('v');
     try {
       if (await FileSystemEntity.type(dir.path, followLinks: false) != FileSystemEntityType.directory) {
@@ -236,12 +277,7 @@ class SystemDateien implements Dateien {
         final c = await Process.run('chmod', ['700', dir.path]);
         if (c.exitCode != 0) throw FileSystemException('chmod fehlgeschlagen', dir.path);
         if (dir.statSync().mode & 0x1ff != 0x1c0) throw FileSystemException('Modus ist nicht 0700', dir.path);
-        final ich = await Process.run('id', ['-u']);
-        final b = Platform.isMacOS ? ['-f', '%u', dir.path] : ['-c', '%u', dir.path];
-        final besitzer = await Process.run('stat', b);
-        if (ich.exitCode != 0 || besitzer.exitCode != 0 || '${ich.stdout}'.trim() != '${besitzer.stdout}'.trim()) {
-          throw FileSystemException('Besitzer ist nicht der aktuelle Benutzer', dir.path);
-        }
+        await _pruefeEigentuemer(dir.path);
       }
     } catch (_) {
       try {
@@ -257,6 +293,9 @@ class SystemDateien implements Dateien {
   @override
   Future<String> inPrivat(String von, {required String ordner, required DateiInfo erwartet}) async {
     final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
+    if (await _fremdBeschreibbar(echtOrdner)) {
+      throw const PapierkorbNichtVerfuegbar('Der Ordner ist für andere Benutzer beschreibbar');
+    }
     final dir = await _privaterOrdner(echtOrdner);
     final String neu;
     try {
@@ -274,7 +313,7 @@ class SystemDateien implements Dateien {
     final s = await File(neu).stat();
     if (await FileSystemEntity.type(neu, followLinks: false) != FileSystemEntityType.file ||
         DateiInfo(s.size, s.modified.millisecondsSinceEpoch) != erwartet) {
-      throw FileSystemException('Die Datei stimmt nach dem Verschieben nicht mehr (Quarantäne)', neu);
+      throw QuarantaeneFehler(neu, 'Die Datei hat sich nach dem Verschieben verändert');
     }
     return neu;
   }

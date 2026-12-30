@@ -237,5 +237,25 @@ void main() {
       expect(a.existsSync(), isTrue);
       expect(aussen.listSync(), isEmpty);
     });
+
+    test('inPrivat: für andere beschreibbarer Ordner (ohne Sticky) = kein Papierkorb, nichts bewegt', () async {
+      if (Platform.isWindows) return;
+      final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('inhalt');
+      final s0 = a.statSync();
+      await Process.run('chmod', ['777', ordner.path]);
+      await expectLater(sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch)),
+          throwsA(isA<PapierkorbNichtVerfuegbar>()));
+      expect(a.existsSync(), isTrue);
+    });
+
+    test('inPrivat: Basisordner mit zu offenen Rechten wird auf 0700 gesetzt und geprüft', () async {
+      if (Platform.isWindows) return;
+      Directory(p.join(ordner.path, internOrdner)).createSync();
+      await Process.run('chmod', ['755', p.join(ordner.path, internOrdner)]);
+      final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('inhalt');
+      final s0 = a.statSync();
+      await sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch));
+      expect(Directory(p.join(ordner.path, internOrdner)).statSync().mode & 0x1ff, 0x1c0);
+    });
   });
 }

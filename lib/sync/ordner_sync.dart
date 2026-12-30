@@ -440,7 +440,13 @@ class OrdnerSync extends ChangeNotifier {
         case AktionDanach.papierkorb:
           // Erst in den privaten Unterordner, dort erneut geprüft; nur dieser
           // Pfad geht an den Papierkorb, nie der Pfad im überwachten Ordner.
-          privat = await dateien.inPrivat(e.pfad, ordner: o.pfad, erwartet: erwartet);
+          try {
+            privat = await dateien.inPrivat(e.pfad, ordner: o.pfad, erwartet: erwartet);
+          } on PapierkorbNichtVerfuegbar catch (x) {
+            await nachErledigt();
+            _hinweis(e, '${x.grund}; die Datei wurde nach «Erledigt» verschoben.');
+            break;
+          }
           // Direkt vor dem Aufruf den aufgelösten Pfad erneut prüfen.
           if (await dateien.info(privat, ordner: o.pfad) != erwartet) {
             throw FileSystemException('Die Datei stimmt vor dem Papierkorb nicht mehr', privat);
@@ -460,6 +466,11 @@ class OrdnerSync extends ChangeNotifier {
         case AktionDanach.liegenLassen:
           break;
       }
+    } on QuarantaeneFehler catch (q) {
+      // Nicht zurückführen: Die Datei bleibt in Quarantäne, Pfad und Abweichung werden gemeldet.
+      e.meldung = 'Übertragen, aber die Datei wurde nicht in den Papierkorb gelegt (${q.grund}). Sie liegt zur Sicherheit in: ${q.pfad}';
+      speicher.speichern(e);
+      _melde('${p.basename(e.pfad)}: ${e.meldung}', fehler: true);
     } catch (err) {
       var ort = '';
       if (privat != null) {
