@@ -231,11 +231,40 @@ class SystemDateien implements Dateien {
     final echtVorhanden = await Directory(vorhanden).resolveSymbolicLinks();
     final zProblem = await _kettenProblem(echtOrdner, echtVorhanden);
     if (zProblem != null) throw AktionVerboten(zProblem);
-    await Directory(zielOrdner).create(recursive: true);
+    // Fehlende Zielordner einzeln mit `mkdir -m 700` (ohne -p: scheitert, wenn
+    // der Eintrag schon existiert) unter dem aufgelösten bestehenden Teil anlegen
+    // (umask 002 darf keine unsicheren Ordner erzeugen).
+    var erwartetZiel = echtVorhanden;
+    if (zielOrdner != vorhanden) {
+      for (final t in p.split(p.relative(zielOrdner, from: vorhanden))) {
+        erwartetZiel = p.join(erwartetZiel, t);
+        if (await FileSystemEntity.type(erwartetZiel, followLinks: false) != FileSystemEntityType.notFound) {
+          throw AktionVerboten('Zielordner existiert unerwartet');
+        }
+        if (Platform.isWindows) {
+          await Directory(erwartetZiel).create();
+        } else {
+          final c = await Process.run('mkdir', ['-m', '700', '--', erwartetZiel]);
+          if (c.exitCode != 0) throw AktionVerboten('Zielordner konnte nicht angelegt werden');
+          if (await FileSystemEntity.type(erwartetZiel, followLinks: false) != FileSystemEntityType.directory) {
+            throw AktionVerboten('Zielordner ist kein echtes Verzeichnis');
+          }
+          try {
+            await _pruefeEigentuemer(erwartetZiel);
+          } on FileSystemException catch (e) {
+            throw AktionVerboten(e.message);
+          }
+        }
+      }
+    }
     final echtZiel = await Directory(zielOrdner).resolveSymbolicLinks();
+    if (Platform.isWindows ? echtZiel.toLowerCase() != erwartetZiel.toLowerCase() : echtZiel != erwartetZiel) throw AktionVerboten('Das Ziel entspricht nicht dem erwarteten Pfad');
     if (echtZiel != echtOrdner && !_innerhalb(echtOrdner, echtZiel)) {
       throw FileSystemException('Ziel liegt ausserhalb des überwachten Ordners', nach);
     }
+    // Ganze Kette bis zum Ziel erneut prüfen, bevor umbenannt wird.
+    final z2 = await _kettenProblem(echtOrdner, echtZiel);
+    if (z2 != null) throw AktionVerboten(z2);
     final echtVon = await _quelle(von, echtOrdner, erwartet);
     final qProblem = await _kettenProblem(echtOrdner, p.dirname(echtVon));
     if (qProblem != null) throw AktionVerboten(qProblem);
