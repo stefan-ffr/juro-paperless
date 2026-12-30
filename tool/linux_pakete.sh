@@ -74,10 +74,19 @@ HIER=\$(dirname "\$(readlink -f "\$0")")
 exec "\$HIER/usr/lib/$NAME/juro_paperless" "\$@"
 EOF
 chmod 755 "$A/AppRun"
-WERKZEUG=${APPIMAGETOOL:-$ARBEIT/appimagetool}
-if [ ! -x "$WERKZEUG" ]; then
-  curl -fsSL -o "$WERKZEUG" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-  chmod 755 "$WERKZEUG"
-fi
-ARCH=x86_64 "$WERKZEUG" --appimage-extract-and-run --no-appstream "$A" "$AUS/${NAME}-${VERSION}-x86_64.AppImage" >/dev/null
+# Feste Versionen, vor der Ausführung gegen tool/pruefsummen.sha256 geprüft.
+TOOL_VERSION=1.9.1
+RUNTIME_VERSION=20251108
+SUMMEN=$WURZEL/tool/pruefsummen.sha256
+holen() { # $1 = URL, $2 = Zieldatei
+  curl -fsSL --proto '=https' -o "$2" "$1"
+  ( cd "$(dirname "$2")" && grep " $(basename "$2")\$" "$SUMMEN" | sha256sum -c - >/dev/null ) \
+    || { echo "Prüfsumme falsch: $(basename "$2")" >&2; exit 1; }
+}
+WERKZEUG=$ARBEIT/appimagetool-x86_64.AppImage
+RUNTIME=$ARBEIT/runtime-x86_64
+holen "https://github.com/AppImage/appimagetool/releases/download/$TOOL_VERSION/appimagetool-x86_64.AppImage" "$WERKZEUG"
+holen "https://github.com/AppImage/type2-runtime/releases/download/$RUNTIME_VERSION/runtime-x86_64" "$RUNTIME"
+chmod 755 "$WERKZEUG"
+ARCH=x86_64 "$WERKZEUG" --appimage-extract-and-run --no-appstream --runtime-file "$RUNTIME" "$A" "$AUS/${NAME}-${VERSION}-x86_64.AppImage" >/dev/null
 ls -l "$AUS"

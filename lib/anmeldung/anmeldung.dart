@@ -71,42 +71,64 @@ class Anmeldung extends ChangeNotifier {
   String? _refresh;
   Future<String?>? _laufend;
 
+  /// Zählt Abmeldungen und Konfigurationswechsel. Ein laufender Vorgang
+  /// (Anmelden, Erneuern) hält die Zahl zu Beginn fest und verwirft sein
+  /// Ergebnis, wenn sie sich inzwischen geändert hat: Sonst könnte ein
+  /// langsamer Vorgang nach «Abmelden» oder einem Serverwechsel einen Token
+  /// des alten Servers wieder setzen und speichern.
+  int _generation = 0;
+
   ServerKonf get konf => _konf;
   bool get angemeldet => _token != null;
 
   /// API-Token für «Authorization: Token …»; null = nicht angemeldet.
   String? get token => _token;
 
+  void _gueltig(int gen) {
+    if (gen != _generation) throw const AnmeldungAbgebrochen('Abgebrochen (abgemeldet oder Server gewechselt)');
+  }
+
   /// Nach geänderter Konfiguration: gespeicherte Anmeldung gehört zum alten
   /// Server und wird verworfen.
   Future<void> konfSetzen(ServerKonf k) async {
     final wechsel = _konf.server.isNotEmpty && (k.server != _konf.server || k.issuer != _konf.issuer);
-    if (wechsel) await abmelden();
+    _generation++;
     _konf = k;
+    if (wechsel) await abmelden();
     notifyListeners();
   }
 
   Future<bool> wiederherstellen() async {
+    final gen = _generation;
     // Ein Token gehört zu genau einem Server; nach einem Wechsel verfällt es.
-    if (await _speicher.lesen(_kServer) != _konf.server) {
+    final server = await _speicher.lesen(_kServer);
+    final t = await _speicher.lesen(_kToken);
+    final r = await _speicher.lesen(_kRefresh);
+    if (gen != _generation) return false;
+    if (server != _konf.server) {
       await abmelden();
       return false;
     }
-    _token = await _speicher.lesen(_kToken);
-    _refresh = await _speicher.lesen(_kRefresh);
+    _token = t;
+    _refresh = r;
     notifyListeners();
     return _token != null;
   }
 
   Future<void> anmelden() async {
-    final ids = await _browserAnmeldung();
-    await _austauschen(ids.idToken);
+    final gen = _generation;
+    final konf = _konf;
+    final ids = await _browserAnmeldung(konf, gen);
+    final access = await _austauschen(konf, gen, ids.idToken);
+    _gueltig(gen);
+    _token = access.token;
     _refresh = ids.refresh ?? _refresh;
-    await _speicher.schreiben(_kRefresh, _refresh);
+    await _speichern(konf, gen);
     notifyListeners();
   }
 
   Future<void> abmelden() async {
+    _generation++;
     _token = null;
     _refresh = null;
     await _speicher.schreiben(_kToken, null);
@@ -115,18 +137,39 @@ class Anmeldung extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Token, Refresh-Token und Server ablegen, solange die Generation stimmt.
+  Future<void> _speichern(ServerKonf konf, int gen) async {
+    _gueltig(gen);
+    await _speicher.schreiben(_kToken, _token);
+    _gueltig(gen);
+    await _speicher.schreiben(_kRefresh, _refresh);
+    _gueltig(gen);
+    await _speicher.schreiben(_kServer, konf.server);
+    // Hat sich währenddessen etwas geändert, räumt abmelden() auf.
+    if (gen != _generation) {
+      await _speicher.schreiben(_kToken, null);
+      await _speicher.schreiben(_kRefresh, null);
+      await _speicher.schreiben(_kServer, null);
+      _gueltig(gen);
+    }
+  }
+
   /// Nach 401: neuen API-Token über das Refresh-Token holen. null = neu
   /// anmelden nötig. Gleichzeitige Aufrufe teilen sich einen Vorgang.
   Future<String?> neuHolen() => _laufend ??= _erneuern().whenComplete(() => _laufend = null);
 
   Future<String?> _erneuern() async {
+    final gen = _generation;
+    final konf = _konf;
     final r = _refresh;
     if (r == null) {
       await abmelden();
       return null;
     }
-    final oidc = await _oidc();
-    final antwort = await _client.post(oidc.token, body: {'grant_type': 'refresh_token', 'refresh_token': r, 'client_id': _konf.clientId}).timeout(const Duration(seconds: 20));
+    final oidc = await _oidc(konf);
+    _gueltig(gen);
+    final antwort = await _client.post(oidc.token, body: {'grant_type': 'refresh_token', 'refresh_token': r, 'client_id': konf.clientId}).timeout(const Duration(seconds: 20));
+    _gueltig(gen);
     if (antwort.statusCode == 400 || antwort.statusCode == 401) {
       await abmelden();
       return null;
@@ -138,18 +181,18 @@ class Anmeldung extends ChangeNotifier {
       await abmelden();
       return null;
     }
+    final access = await _austauschen(konf, gen, idToken);
+    _gueltig(gen);
+    _token = access.token;
     final neuesRefresh = j['refresh_token'] as String?;
-    if (neuesRefresh != null) {
-      _refresh = neuesRefresh;
-      await _speicher.schreiben(_kRefresh, neuesRefresh);
-    }
-    await _austauschen(idToken);
+    if (neuesRefresh != null) _refresh = neuesRefresh;
+    await _speichern(konf, gen);
     notifyListeners();
     return _token;
   }
 
-  Future<({Uri authorize, Uri token})> _oidc() async {
-    final basis = _konf.issuerUri;
+  Future<({Uri authorize, Uri token})> _oidc(ServerKonf konf) async {
+    final basis = konf.issuerUri;
     if (basis == null) throw const AnmeldungFehler('Der Issuer ist nicht eingestellt.');
     final pfad = basis.path.endsWith('/') ? basis.path : '${basis.path}/';
     final u = basis.replace(path: '$pfad.well-known/openid-configuration');
@@ -164,8 +207,9 @@ class Anmeldung extends ChangeNotifier {
     return (authorize: az, token: tk);
   }
 
-  Future<({String idToken, String? refresh})> _browserAnmeldung() async {
-    final oidc = await _oidc();
+  Future<({String idToken, String? refresh})> _browserAnmeldung(ServerKonf konf, int gen) async {
+    final oidc = await _oidc(konf);
+    _gueltig(gen);
     final p = Pkce.neu();
     late String redirect;
     final rueck = await _rueckweg.anmelden((r) {
@@ -173,14 +217,15 @@ class Anmeldung extends ChangeNotifier {
       return oidc.authorize.replace(queryParameters: {
         ...oidc.authorize.queryParameters,
         'response_type': 'code',
-        'client_id': _konf.clientId,
+        'client_id': konf.clientId,
         'redirect_uri': r,
-        'scope': _konf.scopes,
+        'scope': konf.scopes,
         'state': p.state,
         'code_challenge': p.challenge,
         'code_challenge_method': 'S256',
       });
     });
+    _gueltig(gen);
     final q = rueck.queryParameters;
     if (q['state'] != p.state) throw const AnmeldungAbgebrochen('state passt nicht');
     if (q['error'] != null) throw AnmeldungAbgebrochen(q['error_description'] ?? q['error']!);
@@ -190,9 +235,10 @@ class Anmeldung extends ChangeNotifier {
       'grant_type': 'authorization_code',
       'code': code,
       'redirect_uri': redirect,
-      'client_id': _konf.clientId,
+      'client_id': konf.clientId,
       'code_verifier': p.verifier,
     }).timeout(const Duration(seconds: 20));
+    _gueltig(gen);
     if (antwort.statusCode != 200) throw AnmeldungAbgebrochen('Token: HTTP ${antwort.statusCode}');
     final j = jsonDecode(antwort.body) as Map<String, dynamic>;
     final id = j['id_token'] as String?;
@@ -200,26 +246,28 @@ class Anmeldung extends ChangeNotifier {
     return (idToken: id, refresh: j['refresh_token'] as String?);
   }
 
-  Uri _headless(String pfad) {
-    final s = _konf.serverUri;
+  Uri _headless(ServerKonf konf, String pfad) {
+    final s = konf.serverUri;
     if (s == null) throw const AnmeldungFehler('Die Serveradresse ist nicht eingestellt.');
     return s.replace(path: '/api/auth/headless/app/v1/$pfad');
   }
 
-  /// id_token gegen den API-Token tauschen, danach die Headless-Sitzung
-  /// beenden.
-  Future<void> _austauschen(String idToken) async {
+  /// id_token gegen den API-Token tauschen und die Headless-Sitzung beenden.
+  /// Setzt selbst nichts; der Aufrufer übernimmt den Token, falls [gen] noch
+  /// gilt.
+  Future<({String token})> _austauschen(ServerKonf konf, int gen, String idToken) async {
     final antwort = await _client
         .post(
-          _headless('auth/provider/token'),
+          _headless(konf, 'auth/provider/token'),
           headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
           body: jsonEncode({
             'provider': 'authentik',
             'process': 'login',
-            'token': {'client_id': _konf.clientId, 'id_token': idToken},
+            'token': {'client_id': konf.clientId, 'id_token': idToken},
           }),
         )
         .timeout(const Duration(seconds: 30));
+    _gueltig(gen);
     Map<String, dynamic> j = const {};
     try {
       j = jsonDecode(utf8.decode(antwort.bodyBytes)) as Map<String, dynamic>;
@@ -229,14 +277,12 @@ class Anmeldung extends ChangeNotifier {
     if (antwort.statusCode != 200 || access == null || access.isEmpty) {
       throw AnmeldungFehler(_tauschFehler(antwort.statusCode, j));
     }
-    _token = access;
-    await _speicher.schreiben(_kToken, access);
-    await _speicher.schreiben(_kServer, _konf.server);
     final sitzung = meta['session_token'] as String?;
     if (sitzung != null) {
       // Die Sitzung wird nicht gebraucht; Fehler sind egal.
-      unawaited(_client.delete(_headless('auth/session'), headers: {'X-Session-Token': sitzung, 'Accept': 'application/json'}).then((_) {}, onError: (_) {}));
+      unawaited(_client.delete(_headless(konf, 'auth/session'), headers: {'X-Session-Token': sitzung, 'Accept': 'application/json'}).then((_) {}, onError: (_) {}));
     }
+    return (token: access);
   }
 
   static String _tauschFehler(int status, Map<String, dynamic> j) {

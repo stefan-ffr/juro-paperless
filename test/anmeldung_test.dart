@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -137,6 +138,60 @@ void main() {
     await a.wiederherstellen();
     await a.konfSetzen(konf.kopie(server: 'https://anders.test'));
     expect(a.angemeldet, isFalse);
+  });
+
+  /// Server, dessen Tausch gegen den API-Token erst auf [freigeben] antwortet.
+  MockClient langsam(Completer<void> freigeben) => MockClient((r) async {
+        final p = r.url.path;
+        if (p.endsWith('/.well-known/openid-configuration')) {
+          return json({'authorization_endpoint': 'https://sso.test/authorize/', 'token_endpoint': 'https://sso.test/token/'});
+        }
+        if (p == '/token/') return json({'id_token': 'id1', 'refresh_token': 'r1'});
+        if (p.endsWith('/provider/token')) {
+          await freigeben.future;
+          return json({'status': 200, 'meta': {'access_token': 'api-alt'}});
+        }
+        return http.Response('{}', 200);
+      });
+
+  test('Abmelden während des Tauschs: der späte Token wird verworfen und nicht gespeichert', () async {
+    final tor = Completer<void>();
+    final a = Anmeldung(konf: konf, client: langsam(tor), speicher: speicher, rueckweg: FalscherRueckweg());
+    final lauf = a.anmelden();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await a.abmelden();
+    tor.complete();
+    await expectLater(lauf, throwsA(isA<AnmeldungAbgebrochen>()));
+    expect(a.token, isNull);
+    expect(speicher.d, isEmpty);
+  });
+
+  test('Serverwechsel während des Tauschs: der Token des alten Servers wird verworfen', () async {
+    final tor = Completer<void>();
+    final a = Anmeldung(konf: konf, client: langsam(tor), speicher: speicher, rueckweg: FalscherRueckweg());
+    final lauf = a.anmelden();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await a.konfSetzen(konf.kopie(server: 'https://neu.test'));
+    tor.complete();
+    await expectLater(lauf, throwsA(isA<AnmeldungAbgebrochen>()));
+    expect(a.token, isNull);
+    expect(a.konf.server, 'https://neu.test');
+    expect(speicher.d, isEmpty);
+  });
+
+  test('Erneuern während Abmelden setzt keinen Token', () async {
+    final tor = Completer<void>();
+    final a = Anmeldung(konf: konf, client: langsam(tor), speicher: speicher, rueckweg: FalscherRueckweg());
+    speicher.d['paperless.refresh_token'] = 'r0';
+    speicher.d['paperless.server'] = konf.server;
+    await a.wiederherstellen();
+    final lauf = a.neuHolen();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await a.abmelden();
+    tor.complete();
+    await expectLater(lauf, throwsA(isA<AnmeldungAbgebrochen>()));
+    expect(a.token, isNull);
+    expect(speicher.d, isEmpty);
   });
 
   test('ServerKonf prüft Adressen', () {

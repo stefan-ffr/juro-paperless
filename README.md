@@ -43,5 +43,7 @@ Struktur: `lib/anmeldung`, `lib/api`, `lib/konfiguration`, `lib/seiten`, `lib/de
 Ein Tag `vX.Y.Z` baut Windows (MSIX), Linux (deb, AppImage) und macOS (dmg). Für einen Teil
 der Plattformen steht im Tag-Text eine Zeile `Plattformen: macos` (kommagetrennt). Die Pakete
 erscheinen im Release dieses Repos; eine Kopie liegt als `paperless-vX.Y.Z` (nie «latest»)
-in `Juro-CT/juro-home-releases`. Secrets: `JURO_PAPERLESS_MSIX_PFX_BASE64`,
-`JURO_PAPERLESS_MSIX_PASSWORD`, `JURO_PAPERLESS_RELEASES_TOKEN`.
+in `Juro-CT/juro-home-releases`. Die Secrets (`JURO_PAPERLESS_MSIX_PFX_BASE64`,
+`JURO_PAPERLESS_MSIX_PASSWORD`, `JURO_PAPERLESS_RELEASES_TOKEN`) liegen im GitHub-Environment
+«release», das nur für `v*`-Tags freigegeben ist. Actions sind auf Commit-SHA gepinnt, Läufe
+ausserhalb eines Release-Tags signieren nur mit einem Wegwerf-Zertifikat.
