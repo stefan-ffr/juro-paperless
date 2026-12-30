@@ -15,6 +15,9 @@ class JuroPaperlessApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
         title: 'Juro Paperless',
         debugShowCheckedModeBanner: false,
+        locale: const Locale('de', 'CH'),
+        supportedLocales: const [Locale('de', 'CH'), Locale('de')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
         theme: paperlessThema(Brightness.light),
         darkTheme: paperlessThema(Brightness.dark),
         home: ListenableBuilder(

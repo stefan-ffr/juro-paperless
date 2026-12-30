@@ -21,7 +21,8 @@ dependencies:
   launch_at_startup: ^0.6.0
   package_info_plus: ^10.2.2
   path: ^1.9.1
-
+  pdfrx: ^3.9.2
+  file_picker: ^13.6.3
 dev_dependencies:
   flutter_test:
     sdk: flutter

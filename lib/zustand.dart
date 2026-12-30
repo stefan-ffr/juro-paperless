@@ -20,6 +20,7 @@ class AppZustand extends ChangeNotifier {
 
   Phase phase = Phase.laden;
   Profil? profil;
+  Stammdaten stammdaten = const Stammdaten();
   String? fehler;
   bool beschaeftigt = false;
 
@@ -50,6 +51,7 @@ class AppZustand extends ChangeNotifier {
     try {
       profil = await api.profil();
       fehler = null;
+      await stammdatenLaden();
       phase = Phase.bereit;
     } on NichtAngemeldet {
       phase = Phase.anmelden;
@@ -59,6 +61,16 @@ class AppZustand extends ChangeNotifier {
       phase = Phase.bereit;
     }
     notifyListeners();
+  }
+
+  /// Tags, Korrespondenten, Typen; Fehler (Netz) lassen die alten Werte stehen.
+  Future<void> stammdatenLaden() async {
+    try {
+      stammdaten = await api.stammdaten();
+      notifyListeners();
+    } on NichtAngemeldet {
+      rethrow;
+    } catch (_) {}
   }
 
   /// Konfiguration übernehmen (Erststart oder Einstellungen).
