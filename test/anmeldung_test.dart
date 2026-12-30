@@ -30,6 +30,12 @@ class FalscherRueckweg implements Rueckweg {
   }
 }
 
+String _b64(Object o) => base64Url.encode(utf8.encode(jsonEncode(o))).replaceAll('=', '');
+
+/// Test-id_token (nicht signiert, die Signatur prüft nur der Server).
+String idt(String name, {String alg = 'RS256', Object aud = 'paperless-app', int exp = 4102444800}) =>
+    '${_b64({'alg': alg, 'typ': 'JWT'})}.${_b64({'sub': name, 'aud': aud, 'exp': exp})}.sig';
+
 const konf = ServerKonf(server: 'https://paperless.test', issuer: 'https://sso.test/application/o/paperless-app/');
 
 http.Response json(Object o, [int status = 200]) => http.Response(jsonEncode(o), status, headers: {'content-type': 'application/json'});
@@ -46,9 +52,9 @@ void main() {
         }
         if (p == '/token/') {
           if (r.bodyFields['grant_type'] == 'refresh_token') {
-            return refresh == 200 ? json({'id_token': 'id2', 'refresh_token': 'r2'}) : http.Response('{}', refresh);
+            return refresh == 200 ? json({'id_token': idt('id2'), 'refresh_token': 'r2'}) : http.Response('{}', refresh);
           }
-          return json({'id_token': 'id1', 'refresh_token': 'r1'});
+          return json({'id_token': idt('id1'), 'refresh_token': 'r1'});
         }
         if (p == '/api/auth/headless/app/v1/auth/provider/token') {
           return austausch == 200
@@ -77,8 +83,8 @@ void main() {
     final rw = FalscherRueckweg();
     final a = Anmeldung(konf: konf, client: server(), speicher: speicher, rueckweg: rw);
     await a.anmelden();
-    expect(a.token, 'api-id1');
-    expect(speicher.d['paperless.api_token'], 'api-id1');
+    expect(a.token, 'api-${idt('id1')}');
+    expect(speicher.d['paperless.api_token'], 'api-${idt('id1')}');
     expect(speicher.d['paperless.refresh_token'], 'r1');
     expect(rw.url!.queryParameters['code_challenge_method'], 'S256');
     expect(rw.url!.queryParameters['client_id'], 'paperless-app');
@@ -86,7 +92,7 @@ void main() {
     expect(jsonDecode(tausch.body), {
       'provider': 'authentik',
       'process': 'login',
-      'token': {'client_id': 'paperless-app', 'id_token': 'id1'},
+      'token': {'client_id': 'paperless-app', 'id_token': idt('id1')},
     });
     await Future<void>.delayed(Duration.zero);
     final del = anfragen.where((r) => r.method == 'DELETE');
@@ -110,7 +116,7 @@ void main() {
     await a.anmelden();
     anfragen.clear();
     final r = await Future.wait([a.neuHolen(), a.neuHolen()]);
-    expect(r, ['api-id2', 'api-id2']);
+    expect(r, ['api-${idt('id2')}', 'api-${idt('id2')}']);
     expect(anfragen.where((x) => x.url.path == '/token/').length, 1);
     expect(speicher.d['paperless.refresh_token'], 'r2');
   });
@@ -146,7 +152,7 @@ void main() {
         if (p.endsWith('/.well-known/openid-configuration')) {
           return json({'authorization_endpoint': 'https://sso.test/authorize/', 'token_endpoint': 'https://sso.test/token/'});
         }
-        if (p == '/token/') return json({'id_token': 'id1', 'refresh_token': 'r1'});
+        if (p == '/token/') return json({'id_token': idt('id1'), 'refresh_token': 'r1'});
         if (p.endsWith('/provider/token')) {
           await freigeben.future;
           return json({'status': 200, 'meta': {'access_token': 'api-alt'}});
@@ -216,13 +222,13 @@ void main() {
           return json({'authorization_endpoint': 'https://sso.test/authorize/', 'token_endpoint': 'https://sso.test/token/'});
         }
         if (p == '/token/') {
-          if (r.bodyFields['grant_type'] == 'refresh_token') return json({'id_token': 'alt', 'refresh_token': 'r2'});
+          if (r.bodyFields['grant_type'] == 'refresh_token') return json({'id_token': idt('alt'), 'refresh_token': 'r2'});
           codes.add(r.bodyFields['code']!);
-          return json({'id_token': codes.length == 1 ? 'alt' : 'frisch', 'refresh_token': 'r1'});
+          return json({'id_token': codes.length == 1 ? idt('alt') : idt('frisch'), 'refresh_token': 'r1'});
         }
         if (p.endsWith('/provider/token')) {
           final id = (jsonDecode(r.body) as Map)['token']['id_token'];
-          return id == 'alt'
+          return id == idt('alt')
               ? json({'status': 400, 'errors': [{'message': 'Invalid token.', 'code': 'invalid_token'}]}, 400)
               : json({'status': 200, 'meta': {'access_token': 'api-neu'}});
         }
@@ -251,6 +257,81 @@ void main() {
     expect(a.angemeldet, isFalse);
     await a.anmelden();
     expect(urls.first.queryParameters['prompt'], 'login');
+  });
+
+  /// Server, der nur das Gelieferte aufzeichnet: Token-Endpunkt gibt [idToken] aus.
+  MockClient mitIdToken(String idToken, List<http.Request> gesehen, {int tauschStatus = 200}) => MockClient((r) async {
+        gesehen.add(r);
+        final p = r.url.path;
+        if (p.endsWith('/.well-known/openid-configuration')) {
+          return json({'authorization_endpoint': 'https://sso.test/authorize/', 'token_endpoint': 'https://sso.test/token/'});
+        }
+        if (p == '/token/') return json({'id_token': idToken, 'refresh_token': 'r1'});
+        if (p.endsWith('/provider/token')) {
+          return tauschStatus == 200 ? json({'status': 200, 'meta': {'access_token': 'api-ok'}}) : http.Response('Internal Server Error', tauschStatus);
+        }
+        return http.Response('{}', 200);
+      });
+
+  group('Gegentests zum id_token', () {
+    Future<(AnmeldungFehler?, List<http.Request>)> versuch(String idToken, {int tauschStatus = 200, DateTime? jetzt}) async {
+      final gesehen = <http.Request>[];
+      final a = Anmeldung(konf: konf, client: mitIdToken(idToken, gesehen, tauschStatus: tauschStatus), speicher: speicher, rueckweg: FalscherRueckweg(), jetzt: jetzt == null ? null : () => jetzt);
+      try {
+        await a.anmelden();
+        expect(a.token, isNotNull);
+        return (null, gesehen);
+      } on AnmeldungFehler catch (e) {
+        expect(a.token, isNull);
+        expect(speicher.d, isEmpty);
+        return (e, gesehen);
+      }
+    }
+
+    bool gesendet(List<http.Request> g) => g.any((r) => r.url.path.endsWith('/provider/token'));
+
+    test('gültiges Token wird getauscht', () async {
+      final (f, g) = await versuch(idt('ok'));
+      expect(f, isNull);
+      expect(gesendet(g), isTrue);
+    });
+
+    test('falsche aud (Web-client_id paperless-r9): lokal abgelehnt, nicht gesendet', () async {
+      final (f, g) = await versuch(idt('x', aud: 'paperless-r9'));
+      expect(f!.meldung, contains('nicht für diese App'));
+      expect(gesendet(g), isFalse);
+    });
+
+    test('aud als Liste mit der richtigen client_id ist in Ordnung, ohne sie nicht', () async {
+      expect((await versuch(idt('x', aud: ['andere', 'paperless-app']))).$1, isNull);
+      speicher.d.clear();
+      expect((await versuch(idt('x', aud: ['andere']))).$1, isNotNull);
+    });
+
+    test('abgelaufenes id_token: abgelehnt', () async {
+      final (f, g) = await versuch(idt('x', exp: 1000));
+      expect(f!.meldung, contains('abgelaufen'));
+      expect(gesendet(g), isFalse);
+    });
+
+    test('alg none und HS256: abgelehnt, nicht gesendet', () async {
+      for (final alg in ['none', 'HS256', 'HS512', 'NONE']) {
+        final (f, g) = await versuch(idt('x', alg: alg));
+        expect(f!.meldung, contains('nicht zulässig'), reason: alg);
+        expect(gesendet(g), isFalse, reason: alg);
+      }
+    });
+
+    test('kein JWT: abgelehnt', () async {
+      expect((await versuch('irgendwas')).$1!.meldung, contains('Format'));
+    });
+
+    test('Paperless antwortet mit 500 statt 400: wie eine Ablehnung, kein stiller Wiederholversuch', () async {
+      final (f, g) = await versuch(idt('x'), tauschStatus: 500);
+      expect(f!.meldung, contains('abgelehnt'));
+      expect(f.code, 'abgelehnt');
+      expect(g.where((r) => r.url.path.endsWith('/provider/token')).length, 1);
+    });
   });
 
   test('ServerKonf prüft Adressen', () {

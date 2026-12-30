@@ -21,6 +21,18 @@ Serverseitig nötig:
 - in Paperless ein allauth-Provider `authentik` mit derselben Client-ID und eine Token-Strategie,
   die `meta.access_token` als API-Token liefert.
 
+### Testanleitung für den ersten Login
+
+1. App starten, Server und Issuer bestätigen, «Anmelden»: Der Browser öffnet authentik, nach der
+   Zustimmung meldet sich die App an (Austausch erfolgreich).
+2. «Einstellungen» > «Anmeldung prüfen»: Name und Benutzer-ID müssen zur eigenen Person
+   gehören (Abruf von `ui_settings` mit dem Token).
+3. Eine Testdatei hochladen («Hochladen»); in Paperless muss das Dokument dem eigenen Benutzer
+   gehören (Besitzer) und nach der Verarbeitung erscheinen.
+4. Gegenproben (automatisiert in `test/anmeldung_test.dart`): ein `id_token` mit falscher
+   Zielgruppe (`aud`, z. B. die Web-Client-ID), ein abgelaufenes, eines mit `alg: none` oder
+   HS256 sowie eine Serverantwort 5xx beim Austausch werden abgelehnt, ohne Token zu speichern.
+
 ## Konfiguration
 
 Es steht nichts Serverspezifisches im Code. Die Vorgaben stehen in

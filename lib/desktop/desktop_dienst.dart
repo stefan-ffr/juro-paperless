@@ -24,6 +24,14 @@ class DesktopDienst {
   /// Zusatzpunkte im Tray-Menü (Synchronisation folgt in W4).
   final List<({String text, void Function() tun})> trayPunkte = [];
 
+  /// Kurzer Synchronisations-Status für Tooltip des Tray-Symbols.
+  final syncStatus = ValueNotifier<String?>(null);
+
+  void statusSetzen(String? text) {
+    syncStatus.value = text;
+    _tray?.setTooltip(text == null ? appName : '$appName – $text');
+  }
+
   Window? _fenster;
   TrayIcon? _tray;
   MenuItem? _autostartPunkt;
