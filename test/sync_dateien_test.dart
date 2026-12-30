@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:juro_paperless/sync/dateien.dart';
+import 'package:juro_paperless/sync/offene_datei.dart';
 import 'package:path/path.dart' as p;
 
 const boese = ["a'; calc; '.pdf", r'$(id).pdf', '`x`.pdf', 'a" & calc & ".pdf', 'a b;rm -rf ~.pdf'];
@@ -27,9 +28,20 @@ void main() {
         expect(b.argumente.any((a) => a.contains(name)), isFalse);
         expect(b.argumente.join(' '), contains(r'$env:JURO_TRASH_PATH'));
         expect(b.argumente.join(' '), contains(r'$ErrorActionPreference = "Stop"'));
+        // Kein endgültiges Löschen auf Netzlaufwerken/Wechselmedien.
+        expect(b.argumente.join(' '), contains("DriveType -ne 'Fixed'"));
+        expect(b.argumente.join(' '), contains(r"StartsWith('\\')"));
         expect(b.umgebung[trashPfadVariable], r'C:\Users\x\' + name);
       });
     }
+  });
+
+  test('Papierkorb-Vorprüfung: UNC und externe/Netzwerk-Volumes sind verboten', () {
+    expect(papierkorbVerbot('windows', r'\\server\freigabe\a.pdf'), isNotNull);
+    expect(papierkorbVerbot('windows', r'C:\Users\x\a.pdf'), isNull);
+    expect(papierkorbVerbot('macos', '/Volumes/NAS/a.pdf'), isNotNull);
+    expect(papierkorbVerbot('macos', '/Users/x/a.pdf'), isNull);
+    expect(papierkorbVerbot('linux', '/home/x/a.pdf'), isNull);
   });
 
   test('Linux: gio trash führt nichts aus (falls gio vorhanden)', () async {
@@ -102,6 +114,48 @@ void main() {
       expect(await sd.info(pfad, ordner: ordner.path), isNull);
       expect(await sd.kopieren(pfad, ordner: ordner.path), isNull);
       expect(await sd.liste(ordner.path), isEmpty);
+    });
+
+    test('Handle: reguläre Datei wird geöffnet, echter Pfad stimmt', () {
+      if (!Platform.isLinux && !Platform.isMacOS) return;
+      final f = File(p.join(ordner.path, 'h.pdf'))..writeAsStringSync('inhalt');
+      final o = oeffneGeprueft(f.path)!;
+      addTearDown(o.schliessen);
+      expect(o.echterPfad, f.resolveSymbolicLinksSync());
+      expect(File(o.lesepfad).readAsStringSync(), 'inhalt');
+    });
+
+    test('Handle: Symlink, Verzeichnis und fehlende Datei werden abgelehnt', () {
+      if (!Platform.isLinux && !Platform.isMacOS) return;
+      final ziel = File(p.join(aussen.path, 'z.txt'))..writeAsStringSync('x');
+      final link = Link(p.join(ordner.path, 'l.pdf'))..createSync(ziel.path);
+      expect(oeffneGeprueft(link.path), isNull);
+      expect(oeffneGeprueft(ordner.path), isNull);
+      expect(oeffneGeprueft(p.join(ordner.path, 'gibtsnicht.pdf')), isNull);
+    });
+
+    test('Handle: Austausch des Pfads nach dem Öffnen ändert den Inhalt nicht (TOCTOU)', () {
+      if (!Platform.isLinux && !Platform.isMacOS) return;
+      final f = File(p.join(ordner.path, 'h.pdf'))..writeAsStringSync('original');
+      final geheim = File(p.join(aussen.path, 'geheim.txt'))..writeAsStringSync('geheim');
+      final o = oeffneGeprueft(f.path)!;
+      addTearDown(o.schliessen);
+      // Angreifer ersetzt die Datei durch einen Symlink auf etwas anderes.
+      f.deleteSync();
+      Link(f.path).createSync(geheim.path);
+      expect(File(o.lesepfad).readAsStringSync(), 'original');
+    });
+
+    test('Handle: Elternordner nach aussen verlinkt, echter Pfad liegt ausserhalb', () async {
+      if (!Platform.isLinux && !Platform.isMacOS) return;
+      File(p.join(aussen.path, 'b.pdf')).writeAsStringSync('fremd');
+      Link(p.join(ordner.path, 'sub')).createSync(aussen.path);
+      final o = oeffneGeprueft(p.join(ordner.path, 'sub', 'b.pdf'));
+      // Entweder abgelehnt oder der echte Pfad zeigt nach aussen.
+      if (o != null) {
+        addTearDown(o.schliessen);
+        expect(p.isWithin(await ordner.resolveSymbolicLinks(), o.echterPfad), isFalse);
+      }
     });
 
     test('Verschieben: Kollision bekommt Zähler, nichts wird überschrieben', () async {

@@ -134,12 +134,6 @@ class SyncSpeicher {
         for (final r in _db.select('SELECT * FROM eintrag WHERE konto=? ORDER BY id DESC LIMIT ?', [konto, limit])) _eintrag(r),
       ];
 
-  /// Hat dieses Konto schon eine Datei mit dieser Prüfsumme erfolgreich übernommen?
-  int? dokumentZuPruefsumme(String konto, String sha) {
-    final r = _db.select('SELECT dokument FROM eintrag WHERE konto=? AND sha256=? AND dokument IS NOT NULL LIMIT 1', [konto, sha]);
-    return r.isEmpty ? null : r.first['dokument'] as int?;
-  }
-
   void speichern(SyncEintrag e) {
     _db.execute('UPDATE eintrag SET sha256=?, status=?, aufgabe=?, dokument=?, versuche=?, naechster=?, meldung=? WHERE id=? AND konto=?',
         [e.sha256, e.status.name, e.aufgabe, e.dokument, e.versuche, e.naechster, e.meldung, e.id, e.konto]);

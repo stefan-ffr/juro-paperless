@@ -1,16 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import 'anmeldung/anmeldung.dart';
 import 'anmeldung/rueckweg.dart';
 import 'api/api.dart';
 import 'desktop/desktop_dienst.dart';
+import 'sync/ordner_sync.dart';
 import 'konfiguration/konfiguration.dart';
 
 enum Phase { laden, einrichten, anmelden, bereit }
 
 /// Gesamtzustand der App: Konfiguration, Anmeldung, angemeldete Person.
 class AppZustand extends ChangeNotifier {
-  AppZustand({required this.anmeldung, required this.api, KonfSpeicher? konfSpeicher, this.desktop})
+  AppZustand({required this.anmeldung, required this.api, KonfSpeicher? konfSpeicher, this.desktop, this.syncBauer})
       : _konfSpeicher = konfSpeicher ?? KonfSpeicher() {
     anmeldung.addListener(_anmeldungGeaendert);
   }
@@ -30,6 +33,7 @@ class AppZustand extends ChangeNotifier {
 
   @override
   void dispose() {
+    _syncStoppen();
     anmeldung.removeListener(_anmeldungGeaendert);
     super.dispose();
   }
@@ -37,6 +41,15 @@ class AppZustand extends ChangeNotifier {
   final Anmeldung anmeldung;
   final PaperlessApi api;
   final DesktopDienst? desktop;
+
+  /// Baut die Ordner-Synchronisation für das angemeldete Konto (nur Desktop).
+  final OrdnerSync Function(String konto)? syncBauer;
+
+  /// Läuft nur, solange die Sitzung gilt; gehört zu genau einem Konto.
+  OrdnerSync? sync;
+
+  /// Seite, die das Gerüst öffnen soll (z. B. aus dem Tray).
+  final oeffneSeite = ValueNotifier<String?>(null);
   final KonfSpeicher _konfSpeicher;
 
   Phase phase = Phase.laden;
@@ -53,9 +66,35 @@ class AppZustand extends ChangeNotifier {
 
   /// Alles, was zum bisherigen Konto gehört, verwerfen.
   void _kontoVergessen() {
+    _syncStoppen();
     profil = null;
     stammdaten = const Stammdaten();
     verboten.clear();
+  }
+
+  void _syncStoppen() {
+    final alt = sync;
+    sync = null;
+    if (alt != null) {
+      alt.removeListener(_syncGeaendert);
+      alt.dispose();
+    }
+    desktop?.statusSetzen(null);
+  }
+
+  void _syncGeaendert() {
+    desktop?.statusSetzen(sync?.statusText);
+    notifyListeners();
+  }
+
+  void _syncStarten(Profil p) {
+    final bauer = syncBauer;
+    if (bauer == null || sync != null) return;
+    // Konto = Server + Benutzer: Warteschlange und Ordner sind daran gebunden.
+    final s = sync = bauer('${anmeldung.konf.server}|${p.id}');
+    s.addListener(_syncGeaendert);
+    unawaited(s.starten());
+    _syncGeaendert();
   }
 
   Future<void> starten() async {
@@ -84,6 +123,7 @@ class AppZustand extends ChangeNotifier {
       fehler = null;
       await stammdatenLaden();
       if (sitzung != anmeldung.sitzung) return;
+      _syncStarten(p);
       phase = Phase.bereit;
     } on NichtAngemeldet {
       if (sitzung != anmeldung.sitzung) return;

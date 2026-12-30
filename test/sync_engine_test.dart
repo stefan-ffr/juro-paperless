@@ -29,6 +29,8 @@ class FakeDateien implements Dateien {
   final Map<String, (List<int>, int)> dateien = {};
   final List<(String, String)> verschoben = [];
   final List<String> kopien = [];
+  bool verschiebenKaputt = false;
+  void Function()? beiVerschieben;
   late final Directory tmp = Directory.systemTemp.createTempSync('fake');
 
   void lege(String pfad, String inhalt, {int mtime = 1000}) => dateien[pfad] = (utf8.encode(inhalt), mtime);
@@ -53,6 +55,8 @@ class FakeDateien implements Dateien {
 
   @override
   Future<String> verschieben(String von, String nach, {required String ordner}) async {
+    if (verschiebenKaputt) throw const FileSystemException('kaputt');
+    beiVerschieben?.call();
     final d = dateien.remove(von)!;
     dateien[nach] = d;
     verschoben.add((von, nach));
@@ -80,6 +84,7 @@ class Server {
   int? postStatus;
   int? suchStatus;
   int posts = 0;
+  bool dokumentFehlt = false;
 
   MockClient get client => MockClient((r) async {
         anfragen.add(r);
@@ -91,6 +96,9 @@ class Server {
         }
         if (path.endsWith('/tasks/')) {
           return http.Response(jsonEncode({'results': [{'status': aufgabeStatus, 'related_document': relatedDocument, 'result': aufgabeErgebnis}]}), 200);
+        }
+        if (RegExp(r'/documents/\d+/$').hasMatch(path)) {
+          return dokumentFehlt ? http.Response(jsonEncode({'detail': 'Nicht gefunden.'}), 404) : http.Response(jsonEncode({'id': 1}), 200);
         }
         if (path.endsWith('/documents/')) {
           if (suchStatus != null) return http.Response('{}', suchStatus!);
@@ -228,7 +236,7 @@ void main() {
     expect(speicher.alle('p.test|1').single.status, EintragStatus.fertig);
   });
 
-  test('Papierkorb kaputt: Datei bleibt liegen, Übernahme zählt, Meldung', () async {
+  test('Papierkorb nicht verfügbar: nach «Erledigt» verschieben mit Hinweis, nie löschen', () async {
     korb.kaputt = true;
     final e = engine();
     await e.ordnerSpeichern(ordner(aktion: AktionDanach.papierkorb));
@@ -236,9 +244,41 @@ void main() {
     await durchlauf(e);
     final x = speicher.alle('p.test|1').single;
     expect(x.status, EintragStatus.fertig);
-    expect(x.meldung, contains('Papierkorb'));
+    expect(x.meldung, contains('«Erledigt»'));
+    expect(dateien.verschoben.single.$2, '$ordnerPfad/Erledigt/a.pdf');
+    expect(korb.pfade, isEmpty);
+  });
+
+  test('Papierkorb und «Erledigt» gehen beide nicht: Datei bleibt liegen, Fehlermeldung', () async {
+    korb.kaputt = true;
+    dateien.verschiebenKaputt = true;
+    final e = engine();
+    await e.ordnerSpeichern(ordner(aktion: AktionDanach.papierkorb));
+    dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
+    await durchlauf(e);
     expect(dateien.dateien.containsKey('$ordnerPfad/a.pdf'), isTrue);
     expect(e.meldungen.any((m) => m.fehler), isTrue);
+  });
+
+  test('Aktion nur, wenn der Server das Dokument gerade bestätigt (GET vor dem Verschieben)', () async {
+    final e = engine();
+    await e.ordnerSpeichern(ordner(aktion: AktionDanach.erledigt));
+    dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
+    server.dokumentFehlt = true; // Aufgabe meldet Erfolg, Abruf liefert 404
+    await durchlauf(e);
+    expect(dateien.verschoben, isEmpty);
+    expect(dateien.dateien.containsKey('$ordnerPfad/a.pdf'), isTrue);
+    expect(e.meldungen.any((m) => m.fehler && m.text.contains('nicht auffindbar')), isTrue);
+  });
+
+  test('Bestätigung vor der Aktion: der Abruf kommt vor dem Verschieben', () async {
+    final e = engine();
+    await e.ordnerSpeichern(ordner(aktion: AktionDanach.erledigt));
+    dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
+    var abrufVorVerschieben = false;
+    dateien.beiVerschieben = () => abrufVorVerschieben = server.anfragen.any((r) => RegExp(r'/documents/77/$').hasMatch(r.url.path));
+    await durchlauf(e);
+    expect(abrufVorVerschieben, isTrue);
   });
 
   test('Aktion erst bei SUCCESS mit related_document', () async {
@@ -303,26 +343,41 @@ void main() {
     expect(dateien.verschoben, hasLength(1));
   });
 
-  test('Duplikatschutz: gleiche Datei unter anderem Namen, MD5-Treffer, lokale Übernahme', () async {
+  test('Lokaler Treffer ist nur ein Hinweis: Server kennt die Prüfsumme nicht, also Upload', () async {
     final e = engine();
     await e.ordnerSpeichern(ordner());
     dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
     await durchlauf(e);
     expect(server.posts, 1);
-    // Zweite Datei mit identischem Inhalt: bekannt aus der eigenen Schlange.
+    // Zweite Datei mit gleichem Inhalt; Paperless hat das Dokument inzwischen nicht mehr.
     dateien.lege('$ordnerPfad/kopie.pdf', 'inhalt');
     await e.scannen();
     await e.scannen();
     await e.verarbeiten();
-    expect(server.posts, 1);
-    expect(speicher.alle('p.test|1').first.status, EintragStatus.duplikat);
-    // MD5 (ältere Paperless-Versionen): nur MD5 bekannt.
-    server.vorhandenePruefsummen = {md5.convert(utf8.encode('neu')).toString()};
-    dateien.lege('$ordnerPfad/n.pdf', 'neu');
+    expect(server.posts, 2);
+  });
+
+  test('Prüfsummentreffer, aber Dokument nicht abrufbar (404): kein Duplikat, normaler Upload', () async {
+    server.vorhandenePruefsummen = {shaVon('inhalt')};
+    server.dokumentFehlt = true;
+    final e = engine();
+    await e.ordnerSpeichern(ordner(aktion: AktionDanach.erledigt));
+    dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
     await e.scannen();
     await e.scannen();
     await e.verarbeiten();
     expect(server.posts, 1);
+    expect(dateien.verschoben, isEmpty);
+  });
+
+  test('MD5-Treffer (ältere Paperless-Versionen) zählt als Duplikat', () async {
+    server.vorhandenePruefsummen = {md5.convert(utf8.encode('neu')).toString()};
+    final e = engine();
+    await e.ordnerSpeichern(ordner());
+    dateien.lege('$ordnerPfad/n.pdf', 'neu');
+    await durchlauf(e);
+    expect(server.posts, 0);
+    expect(speicher.alle('p.test|1').single.status, EintragStatus.duplikat);
   });
 
   test('Backoff bei Serverfehlern: 30 s, 60 s, 120 s … mit fake_async', () {

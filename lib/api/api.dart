@@ -237,6 +237,17 @@ class PaperlessApi {
     return Aufgabe.ausJson(liste.first as Map<String, dynamic>);
   }
 
+  /// Gibt es das Dokument jetzt in Paperless (und darf das Konto es sehen)?
+  Future<bool> dokumentVorhanden(int id) async {
+    try {
+      await get('documents/$id/', query: {'fields': 'id'});
+      return true;
+    } on ApiFehler catch (e) {
+      if (e.nichtGefunden) return false;
+      rethrow;
+    }
+  }
+
   /// Dokument mit dieser Prüfsumme (SHA-256 oder MD5, je nach Länge) schon da?
   /// Liefert die Dokument-ID oder null.
   Future<int?> dokumentMitPruefsumme(String hex) async {

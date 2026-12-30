@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import 'offene_datei.dart';
+
 class DateiInfo {
   const DateiInfo(this.groesse, this.mtime);
   final int groesse;
@@ -98,20 +100,32 @@ class SystemDateien implements Dateien {
     }
   }
 
+  /// Vergleich von Pfaden; Windows ignoriert Gross-/Kleinschreibung.
+  static bool _innerhalb(String ordner, String datei) =>
+      Platform.isWindows ? p.isWithin(ordner.toLowerCase(), datei.toLowerCase()) : p.isWithin(ordner, datei);
+
   @override
   Future<GepruefteKopie?> kopieren(String pfad, {required String ordner}) async {
+    // Vorprüfung auf dem Pfad (reguläre Datei, kein Symlink, im Ordner) ...
     if (!await _regulaerInnerhalb(pfad, ordner)) return null;
-    // mkdtemp: Ordner nur für den Benutzer (0700 unter Linux/macOS, Profil unter Windows).
-    final tmp = await Directory.systemTemp.createTemp('juro-paperless-');
+    final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
+    // ... und die massgebliche Prüfung gegen das geöffnete Handle: Danach wird
+    // nur noch aus diesem Handle gelesen, ein Austausch des Pfads wirkt nicht mehr.
+    final offen = oeffneGeprueft(pfad);
+    if (offen == null) return null;
+    Directory? tmp;
     Future<void> weg() async {
       try {
-        await tmp.delete(recursive: true);
+        await tmp?.delete(recursive: true);
       } on FileSystemException {
         // beim nächsten Start räumt das Betriebssystem den Temp-Ordner auf
       }
     }
 
     try {
+      if (!_innerhalb(echtOrdner, offen.echterPfad)) return null;
+      // mkdtemp: Ordner nur für den Benutzer (0700 unter Linux/macOS, Profil unter Windows).
+      tmp = await Directory.systemTemp.createTemp('juro-paperless-');
       final ziel = File(p.join(tmp.path, 'upload${p.extension(pfad)}'));
       final aus = ziel.openWrite();
       final sha = _Merker(), md = _Merker();
@@ -119,7 +133,7 @@ class SystemDateien implements Dateien {
       var n = 0;
       try {
         // Ein einziger Lesevorgang für Prüfsummen und Kopie.
-        await for (final teil in File(pfad).openRead()) {
+        await for (final teil in File(offen.lesepfad).openRead()) {
           shaIn.add(teil);
           mdIn.add(teil);
           aus.add(teil);
@@ -130,15 +144,12 @@ class SystemDateien implements Dateien {
       }
       shaIn.close();
       mdIn.close();
-      // Nach dem Lesen nochmals prüfen: wurde der Pfad inzwischen ausgetauscht?
-      if (!await _regulaerInnerhalb(pfad, ordner)) {
-        await weg();
-        return null;
-      }
       return GepruefteKopie(pfad: ziel.path, groesse: n, sha256: sha.wert.toString(), md5: md.wert.toString(), weg: weg);
     } catch (_) {
       await weg();
       rethrow;
+    } finally {
+      offen.schliessen();
     }
   }
 
@@ -201,8 +212,14 @@ TrashBefehl trashBefehl(String system, String pfad) {
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        r'$ErrorActionPreference = "Stop"; Add-Type -AssemblyName Microsoft.VisualBasic; '
-            r'[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:JURO_TRASH_PATH, "OnlyErrorDialogs", "SendToRecycleBin")',
+        // Netzlaufwerke, UNC-Pfade und Wechselmedien haben keinen Papierkorb:
+        // Windows löschte dort endgültig. Deshalb nur feste lokale Laufwerke
+        // (Exit-Code 3 = nicht verfügbar).
+        r'$ErrorActionPreference = "Stop"; $p = $env:JURO_TRASH_PATH; '
+            r"if ($p.StartsWith('\\')) { exit 3 }; "
+            r"if ([System.IO.DriveInfo]::new($p.Substring(0, 1)).DriveType -ne 'Fixed') { exit 3 }; "
+            r'Add-Type -AssemblyName Microsoft.VisualBasic; '
+            r'[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, "OnlyErrorDialogs", "SendToRecycleBin")',
       ]).mitUmgebung({trashPfadVariable: pfad});
   }
   throw UnsupportedError('Kein Papierkorb auf dieser Plattform');
@@ -212,11 +229,35 @@ extension on TrashBefehl {
   TrashBefehl mitUmgebung(Map<String, String> u) => TrashBefehl(programm, argumente, u);
 }
 
+/// Der Papierkorb ist hier nicht verfügbar (Netzlaufwerk, Wechselmedium, …).
+/// Die Datei bleibt dann unberührt; die Synchronisation weicht auf «Erledigt» aus.
+class PapierkorbNichtVerfuegbar implements Exception {
+  const PapierkorbNichtVerfuegbar(this.grund);
+  final String grund;
+
+  @override
+  String toString() => 'Papierkorb nicht verfügbar: $grund';
+}
+
+/// Grobe Vorprüfung; null = erlaubt. Windows prüft zusätzlich im Skript den
+/// Laufwerkstyp. Linux: `gio trash` scheitert auf Dateisystemen ohne
+/// Papierkorb, ohne zu löschen (kein `--force`).
+String? papierkorbVerbot(String system, String pfad) {
+  if (system == 'windows' && pfad.startsWith(r'\\')) return 'Netzwerkpfad (UNC)';
+  if (system == 'macos' && (pfad.startsWith('/Volumes/') || pfad.startsWith('/Network/') || pfad.startsWith('/net/'))) {
+    return 'externes oder Netzwerk-Volume';
+  }
+  return null;
+}
+
 class SystemPapierkorb implements Papierkorb {
   @override
   Future<void> verschiebe(String pfad) async {
+    final verbot = papierkorbVerbot(Platform.operatingSystem, pfad);
+    if (verbot != null) throw PapierkorbNichtVerfuegbar(verbot);
     final b = trashBefehl(Platform.operatingSystem, pfad);
     final r = await Process.run(b.programm, b.argumente, environment: b.umgebung, runInShell: false);
+    if (r.exitCode == 3 && Platform.isWindows) throw const PapierkorbNichtVerfuegbar('kein lokales, festes Laufwerk');
     if (r.exitCode != 0) throw FileSystemException('Papierkorb: ${'${r.stderr}'.trim()}', pfad);
   }
 }

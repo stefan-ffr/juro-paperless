@@ -43,6 +43,7 @@ class OrdnerSync extends ChangeNotifier {
     this.netzPollen = const Duration(seconds: 30),
     this.aufgabePause = const Duration(seconds: 5),
     this.beiMeldung,
+    this.besitztSpeicher = false,
   })  : dateien = dateien ?? SystemDateien(),
         papierkorb = papierkorb ?? SystemPapierkorb(),
         _jetzt = jetzt ?? DateTime.now,
@@ -62,6 +63,9 @@ class OrdnerSync extends ChangeNotifier {
   final Duration netzPollen;
   final Duration aufgabePause;
   final void Function(SyncMeldung)? beiMeldung;
+
+  /// true: Die Engine schliesst den Speicher beim Beenden.
+  final bool besitztSpeicher;
 
   final int _sitzung;
   final _stabil = StabilitaetsPruefer();
@@ -123,7 +127,12 @@ class OrdnerSync extends ChangeNotifier {
 
   @override
   void dispose() {
-    unawaited(stoppen());
+    unawaited(stoppen().then((_) async {
+      // Laufende Schritte (prüfen zuerst ihre Gültigkeit) zu Ende kommen lassen.
+      await _verarbeitung;
+      await _scan;
+      if (besitztSpeicher) speicher.schliessen();
+    }));
     super.dispose();
   }
 
@@ -333,10 +342,13 @@ class OrdnerSync extends ChangeNotifier {
       }
       e.sha256 = kopie.sha256;
       speicher.speichern(e);
-      // Schon in Paperless? Erst lokal (frühere Übernahme), dann beim Server;
-      // ältere Paperless-Versionen führen eine MD5-Prüfsumme.
-      var vorhanden = speicher.dokumentZuPruefsumme(konto, kopie.sha256) ?? await api.dokumentMitPruefsumme(kopie.sha256);
+      // Schon in Paperless? Nur der Server entscheidet (frühere lokale Übernahmen
+      // sind kein Beweis); ältere Versionen führen eine MD5-Prüfsumme. Ein
+      // Treffer zählt erst, wenn das Dokument auch abrufbar ist.
+      var vorhanden = await api.dokumentMitPruefsumme(kopie.sha256);
       if (vorhanden == null && _gueltig) vorhanden = await api.dokumentMitPruefsumme(kopie.md5);
+      if (!_gueltig) return;
+      if (vorhanden != null && !await api.dokumentVorhanden(vorhanden)) vorhanden = null;
       if (!_gueltig) return;
       if (vorhanden != null) {
         e.status = EintragStatus.duplikat;
@@ -344,7 +356,7 @@ class OrdnerSync extends ChangeNotifier {
         e.meldung = 'Schon in Paperless vorhanden (Dokument $vorhanden).';
         speicher.speichern(e);
         // Der Inhalt ist nachweislich in Paperless: die Aktion danach ist sicher.
-        await _aktion(e, o);
+        await _aktion(e, o, bestaetigt: true);
         _melde('${p.basename(e.pfad)}: schon in Paperless vorhanden.');
         return;
       }
@@ -397,19 +409,38 @@ class OrdnerSync extends ChangeNotifier {
     await _fehlschlag(e, ApiFehler(500, text.isEmpty ? 'Paperless konnte das Dokument nicht verarbeiten.' : text), zaehlen: true);
   }
 
-  /// Aktion danach. Nur nach bestätigtem Erfolg, nur wenn die Datei noch
-  /// unverändert ist, und nie endgültig löschen.
-  Future<void> _aktion(SyncEintrag e, OrdnerKonf o) async {
+  /// Aktion danach. Nur wenn der Server das Dokument gerade bestätigt hat
+  /// (Abruf von `/api/documents/<id>/`), die Datei noch unverändert ist, und
+  /// nie endgültig löschen: Ist der Papierkorb nicht verfügbar, wird die Datei
+  /// nach «Erledigt» verschoben.
+  Future<void> _aktion(SyncEintrag e, OrdnerKonf o, {bool bestaetigt = false}) async {
     if (o.aktion == AktionDanach.liegenLassen) return;
+    final id = e.dokument;
+    if (id == null) return;
+    if (!bestaetigt && !await api.dokumentVorhanden(id)) {
+      e.meldung = 'Das Dokument ist in Paperless nicht auffindbar; die Datei bleibt liegen.';
+      speicher.speichern(e);
+      _melde('${p.basename(e.pfad)}: ${e.meldung}', fehler: true);
+      return;
+    }
+    if (!_gueltig) return;
     final info = await dateien.info(e.pfad, ordner: o.pfad);
     if (info == null || info.groesse != e.groesse || info.mtime != e.mtime) return;
+    Future<void> nachErledigt() => dateien.verschieben(e.pfad, p.join(o.pfad, erledigtOrdner, p.relative(e.pfad, from: o.pfad)), ordner: o.pfad);
     try {
       switch (o.aktion) {
         case AktionDanach.erledigt:
-          final rel = p.relative(e.pfad, from: o.pfad);
-          await dateien.verschieben(e.pfad, p.join(o.pfad, erledigtOrdner, rel), ordner: o.pfad);
+          await nachErledigt();
         case AktionDanach.papierkorb:
-          await papierkorb.verschiebe(e.pfad);
+          try {
+            await papierkorb.verschiebe(e.pfad);
+          } on PapierkorbNichtVerfuegbar catch (_) {
+            await nachErledigt();
+            _hinweis(e, 'Der Papierkorb ist hier nicht verfügbar; die Datei wurde nach «Erledigt» verschoben.');
+          } on FileSystemException catch (_) {
+            await nachErledigt();
+            _hinweis(e, 'Der Papierkorb hat nicht funktioniert; die Datei wurde nach «Erledigt» verschoben.');
+          }
         case AktionDanach.liegenLassen:
           break;
       }
@@ -418,6 +449,12 @@ class OrdnerSync extends ChangeNotifier {
       speicher.speichern(e);
       _melde('${p.basename(e.pfad)}: ${e.meldung}', fehler: true);
     }
+  }
+
+  void _hinweis(SyncEintrag e, String text) {
+    e.meldung = text;
+    speicher.speichern(e);
+    _melde('${p.basename(e.pfad)}: $text');
   }
 
   /// Fehler: vorübergehend = Backoff, sonst endgültig. [zaehlen] zählt auch

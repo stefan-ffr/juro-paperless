@@ -27,6 +27,7 @@ dependencies:
   watcher: ^1.2.1
   sqlite3: ^3.9.5
   flutter_local_notifications: ^23.2.0
+  ffi: ^2.2.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -5,6 +5,7 @@ import '../zustand.dart';
 import '../dokumente/dokumente_seite.dart';
 import '../upload/upload_seite.dart';
 import 'dashboard_seite.dart';
+import 'sync_seite.dart';
 import 'einstellungen_seite.dart';
 
 /// Ein Eintrag der Seitenleiste. [recht] = (Aktion, Modell); fehlt das Recht
@@ -23,6 +24,7 @@ final List<NavEintrag> navEintraege = [
   NavEintrag('dashboard', 'Übersicht', Icons.home_outlined, (z) => DashboardSeite(zustand: z)),
   NavEintrag('dokumente', 'Dokumente', Icons.description_outlined, (z) => DokumenteSeite(zustand: z), recht: ('view', 'document')),
   NavEintrag('hochladen', 'Hochladen', Icons.upload_file_outlined, (z) => UploadSeite(zustand: z), recht: ('add', 'document')),
+  NavEintrag('sync', 'Synchronisation', Icons.sync, (z) => SyncSeite(zustand: z)),
   NavEintrag('einstellungen', 'Einstellungen', Icons.settings_outlined, (z) => EinstellungenSeite(zustand: z)),
 ];
 
@@ -38,6 +40,25 @@ class Geruest extends StatefulWidget {
 
 class _GeruestState extends State<Geruest> {
   String _aktiv = 'dashboard';
+
+  @override
+  void initState() {
+    super.initState();
+    widget.zustand.oeffneSeite.addListener(_seiteAngefordert);
+  }
+
+  @override
+  void dispose() {
+    widget.zustand.oeffneSeite.removeListener(_seiteAngefordert);
+    super.dispose();
+  }
+
+  void _seiteAngefordert() {
+    final id = widget.zustand.oeffneSeite.value;
+    if (id == null) return;
+    widget.zustand.oeffneSeite.value = null;
+    setState(() => _aktiv = id);
+  }
 
   List<NavEintrag> get _sichtbar => [
         for (final e in navEintraege)
