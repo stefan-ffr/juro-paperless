@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import '../anmeldung/anmeldung.dart';
+import '../anmeldung/rueckweg.dart' show AnmeldungAbgebrochen;
 import 'fehler.dart';
 import 'modelle.dart';
 
@@ -39,20 +40,39 @@ class PaperlessApi {
       };
 
   /// Sendet [bauen]; bei 401 einmal mit neuem Token.
+  ///
+  /// Die Sitzung wird mit dem Token festgehalten. Wechselt das Konto (oder
+  /// wird abgemeldet), bevor die Antwort da ist, wird weder wiederholt noch
+  /// abgemeldet: Sonst landete ein schreibender Aufruf (Upload, PATCH, …)
+  /// beim neuen Konto, oder ein veralteter 401 meldete es ab.
   Future<http.StreamedResponse> senden(http.BaseRequest Function(String token) bauen) async {
-    var t = anmeldung.token;
+    final sitzung = anmeldung.sitzung;
+    final t = anmeldung.token;
     if (t == null) throw const NichtAngemeldet();
     var r = await _client.send(bauen(t)).timeout(const Duration(seconds: 60));
+    if (sitzung != anmeldung.sitzung) {
+      await r.stream.drain<void>();
+      throw const SitzungGewechselt();
+    }
+    if (r.statusCode != 401) return r;
+    await r.stream.drain<void>();
+    final String? neu;
+    try {
+      neu = await anmeldung.neuHolen();
+    } on AnmeldungAbgebrochen {
+      throw const SitzungGewechselt();
+    }
+    if (neu == null) throw const NichtAngemeldet();
+    if (sitzung != anmeldung.sitzung) throw const SitzungGewechselt();
+    r = await _client.send(bauen(neu)).timeout(const Duration(seconds: 60));
+    if (sitzung != anmeldung.sitzung) {
+      await r.stream.drain<void>();
+      throw const SitzungGewechselt();
+    }
     if (r.statusCode == 401) {
       await r.stream.drain<void>();
-      t = await anmeldung.neuHolen();
-      if (t == null) throw const NichtAngemeldet();
-      r = await _client.send(bauen(t)).timeout(const Duration(seconds: 60));
-      if (r.statusCode == 401) {
-        await r.stream.drain<void>();
-        await anmeldung.abmelden();
-        throw const NichtAngemeldet();
-      }
+      await anmeldung.abmelden();
+      throw const NichtAngemeldet();
     }
     return r;
   }

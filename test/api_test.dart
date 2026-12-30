@@ -20,6 +20,10 @@ class TestAnmeldung extends Anmeldung {
   TestAnmeldung(this.neu) : super(konf: const ServerKonf(server: 'https://paperless.test', issuer: 'https://sso.test/o/x/'), speicher: Speicher());
   final String? neu;
   int erneuert = 0;
+  int abgemeldet = 0;
+  int nummer = 1;
+  @override
+  int get sitzung => nummer;
   String? t = 'alt';
 
   @override
@@ -32,7 +36,10 @@ class TestAnmeldung extends Anmeldung {
   }
 
   @override
-  Future<void> abmelden() async => t = null;
+  Future<void> abmelden() async {
+    abgemeldet++;
+    t = null;
+  }
 }
 
 http.Response json(Object o, [int s = 200]) => http.Response(jsonEncode(o), s);
@@ -93,5 +100,32 @@ void main() {
     expect(p.darf('add', 'tag'), isTrue);
     expect(p.darf('view', 'workflow'), isFalse);
     expect(Profil.ausJson({'user': {'is_superuser': true}}).darf('view', 'workflow'), isTrue);
+  });
+
+  test('Kontowechsel während eines POST mit 401: kein Wiederholen, kein Abmelden', () async {
+    final a = TestAnmeldung('neu');
+    var posts = 0;
+    final api = PaperlessApi(anmeldung: a, client: MockClient((r) async {
+      posts++;
+      a.nummer = 2; // anderes Konto, während die Anfrage unterwegs ist
+      return json({'detail': 'x'}, 401);
+    }));
+    await expectLater(api.post('documents/1/notes/', {'note': 'x'}), throwsA(isA<SitzungGewechselt>()));
+    expect(posts, 1);
+    expect(a.erneuert, 0);
+    expect(a.abgemeldet, 0);
+  });
+
+  test('Kontowechsel während der Wiederholung: zweiter 401 meldet das neue Konto nicht ab', () async {
+    final a = TestAnmeldung('neu');
+    var n = 0;
+    final api = PaperlessApi(anmeldung: a, client: MockClient((r) async {
+      n++;
+      if (n == 2) a.nummer = 2;
+      return json({'detail': 'x'}, 401);
+    }));
+    await expectLater(api.patch('documents/1/', {'title': 'x'}), throwsA(isA<SitzungGewechselt>()));
+    expect(n, 2);
+    expect(a.abgemeldet, 0);
   });
 }

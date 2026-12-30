@@ -21,6 +21,12 @@ class NichtAngemeldet extends ApiFehler {
   const NichtAngemeldet() : super(401, 'Bitte neu anmelden.');
 }
 
+/// Das Konto wurde während der Anfrage gewechselt oder abgemeldet; nichts wird
+/// wiederholt und niemand abgemeldet.
+class SitzungGewechselt extends ApiFehler {
+  const SitzungGewechselt() : super(401, 'Abgebrochen: Konto gewechselt oder abgemeldet.');
+}
+
 /// Kurzer Text für Menschen (Sie-Form) zu einem beliebigen Fehler.
 String fehlerText(Object e) {
   if (e is ApiFehler) return e.meldung;
