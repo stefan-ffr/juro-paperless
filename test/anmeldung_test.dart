@@ -194,10 +194,81 @@ void main() {
     expect(speicher.d, isEmpty);
   });
 
+  test('Sitzungsnummer ändert sich bei Anmelden, Abmelden und Serverwechsel, nicht bei Erneuerung', () async {
+    final a = Anmeldung(konf: konf, client: server(), speicher: speicher, rueckweg: FalscherRueckweg());
+    final n0 = a.sitzung;
+    await a.anmelden();
+    final n1 = a.sitzung;
+    expect(n1, isNot(n0));
+    await a.neuHolen();
+    expect(a.sitzung, n1);
+    await a.abmelden();
+    expect(a.sitzung, isNot(n1));
+    final n2 = a.sitzung;
+    await a.konfSetzen(konf.kopie(server: 'https://anders.test'));
+    expect(a.sitzung, isNot(n2));
+  });
+
+  /// Server, bei dem das id_token «alt» vom Tausch mit invalid_token abgelehnt wird.
+  MockClient altesToken(List<String> codes) => MockClient((r) async {
+        final p = r.url.path;
+        if (p.endsWith('/.well-known/openid-configuration')) {
+          return json({'authorization_endpoint': 'https://sso.test/authorize/', 'token_endpoint': 'https://sso.test/token/'});
+        }
+        if (p == '/token/') {
+          if (r.bodyFields['grant_type'] == 'refresh_token') return json({'id_token': 'alt', 'refresh_token': 'r2'});
+          codes.add(r.bodyFields['code']!);
+          return json({'id_token': codes.length == 1 ? 'alt' : 'frisch', 'refresh_token': 'r1'});
+        }
+        if (p.endsWith('/provider/token')) {
+          final id = (jsonDecode(r.body) as Map)['token']['id_token'];
+          return id == 'alt'
+              ? json({'status': 400, 'errors': [{'message': 'Invalid token.', 'code': 'invalid_token'}]}, 400)
+              : json({'status': 200, 'meta': {'access_token': 'api-neu'}});
+        }
+        return http.Response('{}', 200);
+      });
+
+  test('invalid_token beim Tausch: einmal mit prompt=login neu anmelden', () async {
+    final urls = <Uri>[];
+    final rw = _MerkRueckweg(urls);
+    final a = Anmeldung(konf: konf, client: altesToken([]), speicher: speicher, rueckweg: rw);
+    await a.anmelden();
+    expect(a.token, 'api-neu');
+    expect(urls, hasLength(2));
+    expect(urls[0].queryParameters.containsKey('prompt'), isFalse);
+    expect(urls[1].queryParameters['prompt'], 'login');
+    expect(urls[1].queryParameters['max_age'], '0');
+  });
+
+  test('invalid_token bei der stillen Erneuerung: abmelden, nächste Anmeldung mit prompt=login', () async {
+    final urls = <Uri>[];
+    final a = Anmeldung(konf: konf, client: altesToken(['schon-einmal']), speicher: speicher, rueckweg: _MerkRueckweg(urls));
+    speicher.d['paperless.refresh_token'] = 'r0';
+    speicher.d['paperless.server'] = konf.server;
+    await a.wiederherstellen();
+    expect(await a.neuHolen(), isNull);
+    expect(a.angemeldet, isFalse);
+    await a.anmelden();
+    expect(urls.first.queryParameters['prompt'], 'login');
+  });
+
   test('ServerKonf prüft Adressen', () {
     expect(konf.vollstaendig, isTrue);
     expect(const ServerKonf(server: 'http://paperless.test', issuer: 'https://x.test/').serverUri, isNull);
     expect(const ServerKonf(server: 'http://localhost:8000', issuer: 'https://x.test/').serverUri, isNotNull);
     expect(const ServerKonf(server: '', issuer: '').vollstaendig, isFalse);
   });
+}
+
+class _MerkRueckweg implements Rueckweg {
+  _MerkRueckweg(this.urls);
+  final List<Uri> urls;
+
+  @override
+  Future<Uri> anmelden(Uri Function(String) baueUrl) async {
+    final u = baueUrl('http://127.0.0.1:5555/anmeldung');
+    urls.add(u);
+    return Uri.parse('http://127.0.0.1:5555/anmeldung?code=c${urls.length}&state=${u.queryParameters['state']}');
+  }
 }

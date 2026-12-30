@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -66,5 +67,73 @@ void main() {
     z.alsVerbotenMerken('document');
     expect(z.darf('view', 'document'), isFalse);
     expect(sichtbareIds(z), contains('dashboard'));
+  });
+
+  test('Stammdaten und Profil verschwinden bei Abmelden und Konfigurationswechsel', () async {
+    SharedPreferences.setMockInitialValues({'konfiguration': '{"server":"https://p.test","issuer":"https://s.test/o/x/"}'});
+    final s = Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test';
+    final c = MockClient((r) async {
+      if (r.url.path.endsWith('/tags/')) return http.Response(jsonEncode({'next': null, 'results': [{'id': 1, 'name': 'Bank'}]}), 200);
+      if (r.url.path.contains('ui_settings')) return http.Response(jsonEncode({'user': {'id': 1, 'username': 'u'}, 'permissions': []}), 200);
+      return http.Response(jsonEncode({'next': null, 'results': []}), 200);
+    });
+    final z = bauen(s, c);
+    await z.starten();
+    expect(z.stammdaten.tags.keys, [1]);
+    await z.abmelden();
+    expect(z.stammdaten.tags, isEmpty);
+    expect(z.profil, isNull);
+
+    s.d['paperless.api_token'] = 'tok';
+    s.d['paperless.server'] = 'https://p.test';
+    final z2 = bauen(s, c);
+    await z2.starten();
+    expect(z2.stammdaten.tags.keys, [1]);
+    await z2.konfBestaetigen(z2.konf.kopie(server: 'https://anderer.test'));
+    expect(z2.stammdaten.tags, isEmpty);
+    expect(z2.profil, isNull);
+  });
+
+  test('Späte Stammdaten nach dem Abmelden werden verworfen', () async {
+    SharedPreferences.setMockInitialValues({'konfiguration': '{"server":"https://p.test","issuer":"https://s.test/o/x/"}'});
+    final s = Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test';
+    final tor = Completer<void>();
+    final c = MockClient((r) async {
+      if (r.url.path.contains('ui_settings')) return http.Response(jsonEncode({'user': {'id': 1, 'username': 'u'}, 'permissions': []}), 200);
+      await tor.future;
+      return http.Response(jsonEncode({'next': null, 'results': [{'id': 1, 'name': 'Altes Konto'}]}), 200);
+    });
+    final z = bauen(s, c);
+    final start = z.starten();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await z.abmelden();
+    tor.complete();
+    await start;
+    expect(z.stammdaten.tags, isEmpty);
+    expect(z.phase, Phase.anmelden);
+  });
+
+  test('Token abgelaufen und nicht erneuerbar: zurück zur Anmeldung mit Hinweis', () async {
+    SharedPreferences.setMockInitialValues({'konfiguration': '{"server":"https://p.test","issuer":"https://s.test/o/x/"}'});
+    final s = Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test';
+    final c = MockClient((r) async {
+      if (r.url.path.contains('ui_settings') || r.url.path.endsWith('/tags/') || r.url.path.contains('correspondents') || r.url.path.contains('document_types')) {
+        return http.Response(jsonEncode({'user': {'id': 1, 'username': 'u'}, 'permissions': [], 'next': null, 'results': []}), 200);
+      }
+      return http.Response('{}', 401);
+    });
+    final z = bauen(s, c);
+    await z.starten();
+    expect(z.phase, Phase.bereit);
+    await expectLater(z.api.get('documents/'), throwsA(isA<NichtAngemeldet>()));
+    expect(z.phase, Phase.anmelden);
+    expect(z.fehler, contains('abgelaufen'));
+    expect(s.d, isEmpty);
+
+    // Bewusstes Abmelden zeigt keinen Fehler.
+    final z2 = bauen(Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test', c);
+    await z2.starten();
+    await z2.abmelden();
+    expect(z2.fehler, isNull);
   });
 }

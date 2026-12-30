@@ -1,11 +1,14 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
 import '../anmeldung/anmeldung.dart';
 import 'fehler.dart';
+import 'modelle.dart';
 
 export 'fehler.dart';
+export 'modelle.dart';
 
 /// Client für die REST-API von Paperless-ngx.
 ///
@@ -113,6 +116,62 @@ class PaperlessApi {
 
   /// Angemeldete Person samt Rechten (`/api/ui_settings/`).
   Future<Profil> profil() async => Profil.ausJson(await get('ui_settings/') as Map<String, dynamic>);
+
+  /// Eine Seite der Dokumentliste.
+  Future<DokumentSeite> dokumente(DokumentFilter f, {int seite = 1, int proSeite = 25}) async {
+    final j = await get('documents/', query: {...f.zuQuery(), 'page': seite, 'page_size': proSeite, 'truncate_content': 'true'}) as Map<String, dynamic>;
+    return DokumentSeite((j['count'] as num).toInt(), [for (final d in (j['results'] as List)) Dokument.ausJson(d as Map<String, dynamic>)]);
+  }
+
+  Future<Dokument> dokument(int id) async => Dokument.ausJson(await get('documents/$id/') as Map<String, dynamic>);
+
+  /// Tags, Korrespondenten und Typen laden; fehlt ein Recht (403), bleibt die
+  /// jeweilige Liste leer.
+  Future<Stammdaten> stammdaten() async {
+    Future<Map<int, Eintrag>> lade(String pfad) async {
+      try {
+        return {for (final e in await alle(pfad, max: 5000)) (e['id'] as num).toInt(): Eintrag.ausJson(e)};
+      } on ApiFehler catch (e) {
+        if (e.verboten) return {};
+        rethrow;
+      }
+    }
+
+    final r = await Future.wait([lade('tags/'), lade('correspondents/'), lade('document_types/')]);
+    return Stammdaten(tags: r[0], korrespondenten: r[1], typen: r[2]);
+  }
+
+  /// Kopfzeilen für Bilder und PDFs (die Server verlangen den Token).
+  Map<String, String> bildKoepfe() => {'Authorization': 'Token ${anmeldung.token}'};
+
+  Uri vorlageUrl(int id) => url('documents/$id/thumb/');
+  Uri downloadUrl(int id, {bool original = false}) => url('documents/$id/download/', original ? {'original': 'true'} : null);
+
+  /// Vorschau-PDF im Speicher laden. Bewusst nicht per URL an den Viewer
+  /// (pdfrx würde sie auf der Platte zwischenspeichern und nach dem Abmelden
+  /// liegen lassen).
+  Future<Uint8List> vorschau(int id) async {
+    final r = await senden((t) => http.Request('GET', url('documents/$id/preview/'))..headers.addAll(_koepfe(t)));
+    final a = await http.Response.fromStream(r);
+    if (a.statusCode >= 400) throw ApiFehler(a.statusCode, _meldung(a));
+    return a.bodyBytes;
+  }
+
+  /// Datei laden; liefert Bytes und den vom Server genannten Dateinamen.
+  Future<({List<int> bytes, String? name})> herunterladen(int id, {bool original = false}) async {
+    final r = await senden((t) => http.Request('GET', downloadUrl(id, original: original))..headers.addAll(_koepfe(t)));
+    final a = await http.Response.fromStream(r);
+    if (a.statusCode >= 400) throw ApiFehler(a.statusCode, _meldung(a));
+    return (bytes: a.bodyBytes, name: dateinameAusKopf(a.headers['content-disposition']));
+  }
+
+  static String? dateinameAusKopf(String? kopf) {
+    if (kopf == null) return null;
+    final utf = RegExp(r"filename\*=UTF-8''([^;]+)", caseSensitive: false).firstMatch(kopf);
+    if (utf != null) return Uri.decodeComponent(utf.group(1)!);
+    final m = RegExp(r'filename="?([^";]+)"?', caseSensitive: false).firstMatch(kopf);
+    return m?.group(1);
+  }
 
   /// Server-Version aus dem Antwortkopf `x-version` (nur Anzeige).
   Future<String?> serverVersion() async {
