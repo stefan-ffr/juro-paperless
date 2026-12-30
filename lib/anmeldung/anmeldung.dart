@@ -60,10 +60,12 @@ class Anmeldung extends ChangeNotifier {
     http.Client? client,
     GeheimSpeicher? speicher,
     Rueckweg? rueckweg,
+    DateTime Function()? jetzt,
   })  : _konf = konf, // ignore: prefer_initializing_formals
         _client = client ?? http.Client(),
         _speicher = speicher ?? SicherSpeicher(),
-        _rueckweg = rueckweg ?? LoopbackRueckweg();
+        _rueckweg = rueckweg ?? LoopbackRueckweg(),
+        _jetzt = jetzt ?? DateTime.now;
 
   static const _kToken = 'paperless.api_token';
   static const _kRefresh = 'paperless.refresh_token';
@@ -73,6 +75,7 @@ class Anmeldung extends ChangeNotifier {
   final http.Client _client;
   final GeheimSpeicher _speicher;
   final Rueckweg _rueckweg;
+  final DateTime Function() _jetzt;
 
   String? _token;
   String? _refresh;
@@ -298,6 +301,12 @@ class Anmeldung extends ChangeNotifier {
   /// Setzt selbst nichts; der Aufrufer übernimmt den Token, falls [gen] noch
   /// gilt.
   Future<({String token})> _austauschen(ServerKonf konf, int gen, String idToken) async {
+    // Offensichtlich unbrauchbare id_token gar nicht erst senden (falsche
+    // Zielgruppe, abgelaufen, unsignierte/HMAC-Algorithmen). Geprüft wird die
+    // Signatur nur vom Server; das hier schützt vor Verwechslungen und spart
+    // den Weg.
+    final problem = idTokenProblem(idToken, konf, _jetzt());
+    if (problem != null) throw AnmeldungFehler('Die Anmeldung wurde nicht an Paperless gesendet: $problem', code: 'id_token_ungueltig');
     final antwort = await _client
         .post(
           _headless(konf, 'auth/provider/token'),
@@ -317,6 +326,11 @@ class Anmeldung extends ChangeNotifier {
     final meta = j['meta'] is Map ? j['meta'] as Map : const {};
     final access = meta['access_token'] as String?;
     if (antwort.statusCode != 200 || access == null || access.isEmpty) {
+      // Ein id_token mit HS256 oder alg «none» bringt Paperless zu einem 500
+      // statt 400: wie eine Ablehnung behandeln, nicht als vorübergehenden Fehler.
+      if (antwort.statusCode >= 500) {
+        throw AnmeldungFehler('Paperless hat die Anmeldung abgelehnt (Serverantwort ${antwort.statusCode}).', code: 'abgelehnt');
+      }
       throw AnmeldungFehler(_tauschFehler(antwort.statusCode, j), code: _tauschCode(j));
     }
     final sitzung = meta['session_token'] as String?;
@@ -325,6 +339,30 @@ class Anmeldung extends ChangeNotifier {
       unawaited(_client.delete(_headless(konf, 'auth/session'), headers: {'X-Session-Token': sitzung, 'Accept': 'application/json'}).then((_) {}, onError: (_) {}));
     }
     return (token: access);
+  }
+
+  /// Offensichtliche Mängel eines id_token; null = sieht brauchbar aus.
+  static String? idTokenProblem(String idToken, ServerKonf konf, DateTime jetzt) {
+    final teile = idToken.split('.');
+    if (teile.length != 3) return 'Das Token hat ein ungültiges Format.';
+    Map<String, dynamic> kopf;
+    try {
+      kopf = jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(teile[0])))) as Map<String, dynamic>;
+    } catch (_) {
+      return 'Der Token-Kopf ist nicht lesbar.';
+    }
+    final alg = '${kopf['alg']}'.toUpperCase();
+    if (alg == 'NONE' || alg.startsWith('HS') || alg.isEmpty) return 'Der Signaturalgorithmus «$alg» ist nicht zulässig.';
+    final n = jwtNutzlast(idToken);
+    final aud = n['aud'];
+    final audListe = aud is List ? aud.map((e) => '$e').toList() : [if (aud != null) '$aud'];
+    if (!audListe.contains(konf.clientId)) return 'Das Token ist nicht für diese App ausgestellt (aud).';
+    final exp = n['exp'];
+    if (exp is! num) return 'Dem Token fehlt die Ablaufzeit.';
+    if (DateTime.fromMillisecondsSinceEpoch(exp.toInt() * 1000, isUtc: true).isBefore(jetzt.toUtc().subtract(const Duration(seconds: 30)))) {
+      return 'Das Token ist abgelaufen.';
+    }
+    return null;
   }
 
   static String? _tauschCode(Map<String, dynamic> j) {

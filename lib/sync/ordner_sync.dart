@@ -426,25 +426,39 @@ class OrdnerSync extends ChangeNotifier {
     if (!_gueltig) return;
     final info = await dateien.info(e.pfad, ordner: o.pfad);
     if (info == null || info.groesse != e.groesse || info.mtime != e.mtime) return;
-    Future<void> nachErledigt() => dateien.verschieben(e.pfad, p.join(o.pfad, erledigtOrdner, p.relative(e.pfad, from: o.pfad)), ordner: o.pfad);
+    final erwartet = DateiInfo(e.groesse, e.mtime);
+    // Die Prüfung (Lage im Ordner, Art, Grösse, Zeit) wird in verschieben()
+    // unmittelbar vor dem Umbenennen wiederholt.
+    Future<void> nachErledigt([String? von]) => dateien.verschieben(von ?? e.pfad, p.join(o.pfad, erledigtOrdner, p.relative(e.pfad, from: o.pfad)),
+        ordner: o.pfad, erwartet: erwartet);
     try {
       switch (o.aktion) {
         case AktionDanach.erledigt:
           await nachErledigt();
         case AktionDanach.papierkorb:
+          // Erst in den privaten Unterordner, dort erneut geprüft; nur dieser
+          // Pfad geht an den Papierkorb, nie der Pfad im überwachten Ordner.
+          final privat = await dateien.inPrivat(e.pfad, ordner: o.pfad, erwartet: erwartet);
           try {
-            await papierkorb.verschiebe(e.pfad);
+            await papierkorb.verschiebe(privat);
           } on PapierkorbNichtVerfuegbar catch (_) {
-            await nachErledigt();
+            await nachErledigt(privat);
             _hinweis(e, 'Der Papierkorb ist hier nicht verfügbar; die Datei wurde nach «Erledigt» verschoben.');
           } on FileSystemException catch (_) {
-            await nachErledigt();
+            await nachErledigt(privat);
             _hinweis(e, 'Der Papierkorb hat nicht funktioniert; die Datei wurde nach «Erledigt» verschoben.');
           }
         case AktionDanach.liegenLassen:
           break;
       }
     } catch (err) {
+      // Lag die Datei schon im privaten Unterordner, wieder zurücklegen (best effort).
+      final privat = p.join(o.pfad, internOrdner, p.basename(e.pfad));
+      try {
+        await dateien.verschieben(privat, e.pfad, ordner: o.pfad);
+      } catch (_) {
+        // war nicht dort oder Rückweg gescheitert: Datei bleibt, wo sie ist
+      }
       e.meldung = 'Übertragen, aber die Datei konnte nicht ${o.aktion == AktionDanach.erledigt ? 'verschoben' : 'in den Papierkorb gelegt'} werden.';
       speicher.speichern(e);
       _melde('${p.basename(e.pfad)}: ${e.meldung}', fehler: true);

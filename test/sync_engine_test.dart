@@ -54,7 +54,16 @@ class FakeDateien implements Dateien {
   }
 
   @override
-  Future<String> verschieben(String von, String nach, {required String ordner}) async {
+  Future<String> inPrivat(String von, {required String ordner, required DateiInfo erwartet}) async {
+    final d = dateien[von];
+    if (d == null || DateiInfo(d.$1.length, d.$2) != erwartet) throw const FileSystemException('weg');
+    final neu = p.join(ordner, internOrdner, p.basename(von));
+    dateien[neu] = dateien.remove(von)!;
+    return neu;
+  }
+
+  @override
+  Future<String> verschieben(String von, String nach, {required String ordner, DateiInfo? erwartet}) async {
     if (verschiebenKaputt) throw const FileSystemException('kaputt');
     beiVerschieben?.call();
     final d = dateien.remove(von)!;
@@ -232,7 +241,7 @@ void main() {
     await e.ordnerSpeichern(ordner(aktion: AktionDanach.papierkorb));
     dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
     await durchlauf(e);
-    expect(korb.pfade, ['$ordnerPfad/a.pdf']);
+    expect(korb.pfade, ['$ordnerPfad/$internOrdner/a.pdf']);
     expect(speicher.alle('p.test|1').single.status, EintragStatus.fertig);
   });
 
@@ -256,7 +265,7 @@ void main() {
     await e.ordnerSpeichern(ordner(aktion: AktionDanach.papierkorb));
     dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
     await durchlauf(e);
-    expect(dateien.dateien.containsKey('$ordnerPfad/a.pdf'), isTrue);
+    expect(dateien.dateien.keys.where((k) => k.endsWith('/a.pdf')), isNotEmpty, reason: 'nie gelöscht');
     expect(e.meldungen.any((m) => m.fehler), isTrue);
   });
 

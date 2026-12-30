@@ -183,5 +183,59 @@ void main() {
       await expectLater(sd.verschieben(link.path, p.join(ordner.path, 'Erledigt', 'l.pdf'), ordner: ordner.path), throwsA(isA<FileSystemException>()));
       expect(ziel.existsSync(), isTrue);
     });
+
+    test('Verschieben: Quelle über verlinkten Elternordner nach aussen wird abgelehnt', () async {
+      if (Platform.isWindows) return;
+      final fremd = File(p.join(aussen.path, 'b.pdf'))..writeAsStringSync('fremd');
+      Link(p.join(ordner.path, 'sub')).createSync(aussen.path);
+      await expectLater(sd.verschieben(p.join(ordner.path, 'sub', 'b.pdf'), p.join(ordner.path, 'Erledigt', 'b.pdf'), ordner: ordner.path),
+          throwsA(isA<FileSystemException>()));
+      expect(fremd.existsSync(), isTrue);
+    });
+
+    test('Verschieben: geänderte Datei (Grösse/Zeit) wird nicht angefasst', () async {
+      final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('alt');
+      final s0 = a.statSync();
+      final erwartet = DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch);
+      a.writeAsStringSync('geändert und länger');
+      await expectLater(sd.verschieben(a.path, p.join(ordner.path, 'Erledigt', 'a.pdf'), ordner: ordner.path, erwartet: erwartet),
+          throwsA(isA<FileSystemException>()));
+      expect(a.existsSync(), isTrue);
+    });
+
+    test('inPrivat: Datei landet im privaten Unterordner, Original weg, Inhalt gleich', () async {
+      final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('inhalt');
+      final s0 = a.statSync();
+      final neu = await sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch));
+      expect(p.basename(p.dirname(neu)), internOrdner);
+      expect(File(neu).readAsStringSync(), 'inhalt');
+      expect(a.existsSync(), isFalse);
+      if (!Platform.isWindows) {
+        expect(Directory(p.dirname(neu)).statSync().mode & 0x1ff, 0x1c0, reason: '0700');
+      }
+    });
+
+    test('inPrivat: veränderte Datei oder Symlink bewegt nichts', () async {
+      final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('inhalt');
+      await expectLater(sd.inPrivat(a.path, ordner: ordner.path, erwartet: const DateiInfo(1, 1)), throwsA(isA<FileSystemException>()));
+      expect(a.existsSync(), isTrue);
+      if (Platform.isWindows) return;
+      final ziel = File(p.join(aussen.path, 'z.pdf'))..writeAsStringSync('x');
+      final link = Link(p.join(ordner.path, 'l.pdf'))..createSync(ziel.path);
+      await expectLater(sd.inPrivat(link.path, ordner: ordner.path, erwartet: const DateiInfo(1, 1)), throwsA(isA<FileSystemException>()));
+      expect(ziel.existsSync(), isTrue);
+      expect(link.existsSync(), isTrue);
+    });
+
+    test('inPrivat: privater Ordner als Symlink nach aussen wird abgelehnt', () async {
+      if (Platform.isWindows) return;
+      final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('inhalt');
+      final s0 = a.statSync();
+      Link(p.join(ordner.path, internOrdner)).createSync(aussen.path);
+      await expectLater(sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch)),
+          throwsA(isA<FileSystemException>()));
+      expect(a.existsSync(), isTrue);
+      expect(aussen.listSync(), isEmpty);
+    });
   });
 }

@@ -52,8 +52,22 @@ abstract class Dateien {
 
   /// Verschiebt, ohne etwas zu überschreiben und ohne Verknüpfungen zu
   /// verfolgen; liefert den Zielpfad. Das Ziel muss innerhalb von [ordner] liegen.
-  Future<String> verschieben(String von, String nach, {required String ordner});
+  ///
+  /// [erwartet]: Grösse und Änderungszeit, die die Datei unmittelbar vor dem
+  /// Umbenennen noch haben muss (sonst [FileSystemException], nichts bewegt).
+  Future<String> verschieben(String von, String nach, {required String ordner, DateiInfo? erwartet});
+
+  /// Legt die geprüfte Datei per Umbenennen in den privaten Unterordner
+  /// [internOrdner] (gleiches Laufwerk, nur für den Benutzer) und prüft dort
+  /// erneut Art und [erwartet]. Liefert den neuen Pfad. Erst dieser Pfad darf
+  /// an den System-Papierkorb gehen: Ein Pfadaustausch im überwachten Ordner
+  /// wirkt dann nicht mehr.
+  Future<String> inPrivat(String von, {required String ordner, required DateiInfo erwartet});
 }
+
+/// Privater Unterordner für Dateien, die gerade in den Papierkorb wandern.
+/// Beginnt mit einem Punkt und wird deshalb nie überwacht.
+const internOrdner = '.juro-paperless-intern';
 
 class _Merker implements Sink<Digest> {
   Digest? wert;
@@ -153,26 +167,71 @@ class SystemDateien implements Dateien {
     }
   }
 
-  @override
-  Future<String> verschieben(String von, String nach, {required String ordner}) async {
+  /// Löst [von] auf, verlangt eine reguläre Datei innerhalb des aufgelösten
+  /// Ordners mit den erwarteten Eigenschaften und liefert den aufgelösten Pfad.
+  ///
+  /// Restrisiko: Zwischen dieser Prüfung und dem Umbenennen bleibt ein
+  /// winziges Fenster, in dem ein Angreifer mit Schreibrecht im Ordner den
+  /// Pfad austauschen könnte. Handle-basiertes Umbenennen (renameat mit
+  /// O_NOFOLLOW-Verzeichnisdeskriptoren, Windows-Handle-Rename) wird bewusst
+  /// nicht gebaut; stattdessen wird unmittelbar vorher geprüft, umbenannt
+  /// wird nur der aufgelöste Pfad (nie ein Symlink), und vor dem Papierkorb
+  /// wird die Datei erneut im privaten Unterordner geprüft.
+  Future<String> _quelle(String von, String echtOrdner, DateiInfo? erwartet) async {
     if (await FileSystemEntity.type(von, followLinks: false) != FileSystemEntityType.file) {
       throw FileSystemException('Keine reguläre Datei', von);
     }
+    final echtVon = await File(von).resolveSymbolicLinks();
+    if (!_innerhalb(echtOrdner, echtVon)) {
+      throw FileSystemException('Datei liegt ausserhalb des überwachten Ordners', von);
+    }
+    final s = await File(echtVon).stat();
+    if (s.type != FileSystemEntityType.file) throw FileSystemException('Keine reguläre Datei', von);
+    if (erwartet != null && DateiInfo(s.size, s.modified.millisecondsSinceEpoch) != erwartet) {
+      throw FileSystemException('Die Datei hat sich geändert', von);
+    }
+    return echtVon;
+  }
+
+  @override
+  Future<String> verschieben(String von, String nach, {required String ordner, DateiInfo? erwartet}) async {
+    final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
     final zielOrdner = p.dirname(nach);
     await Directory(zielOrdner).create(recursive: true);
-    final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
     final echtZiel = await Directory(zielOrdner).resolveSymbolicLinks();
-    if (echtZiel != echtOrdner && !p.isWithin(echtOrdner, echtZiel)) {
+    if (echtZiel != echtOrdner && !_innerhalb(echtOrdner, echtZiel)) {
       throw FileSystemException('Ziel liegt ausserhalb des überwachten Ordners', nach);
     }
+    final echtVon = await _quelle(von, echtOrdner, erwartet);
     var ziel = p.join(echtZiel, p.basename(nach));
     var n = 2;
     while (await FileSystemEntity.type(ziel, followLinks: false) != FileSystemEntityType.notFound) {
       ziel = p.join(echtZiel, '${p.basenameWithoutExtension(nach)} ($n)${p.extension(nach)}');
       n++;
     }
-    await File(von).rename(ziel);
+    await File(echtVon).rename(ziel);
     return ziel;
+  }
+
+  @override
+  Future<String> inPrivat(String von, {required String ordner, required DateiInfo erwartet}) async {
+    final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
+    final dir = Directory(p.join(echtOrdner, internOrdner));
+    if (await FileSystemEntity.type(dir.path, followLinks: false) == FileSystemEntityType.link) {
+      throw FileSystemException('Privater Ordner ist eine Verknüpfung', dir.path);
+    }
+    await dir.create(recursive: true);
+    if (!Platform.isWindows) await Process.run('chmod', ['700', dir.path]);
+    final neu = await verschieben(von, p.join(dir.path, p.basename(von)), ordner: ordner, erwartet: erwartet);
+    // Erneute Prüfung am neuen Ort (Art, Grösse, Zeit); die Umbenennung
+    // erhält die Zeit. Stimmt etwas nicht, bleibt die Datei dort liegen und
+    // geht NICHT in den Papierkorb.
+    final s = await File(neu).stat();
+    if (await FileSystemEntity.type(neu, followLinks: false) != FileSystemEntityType.file ||
+        DateiInfo(s.size, s.modified.millisecondsSinceEpoch) != erwartet) {
+      throw FileSystemException('Die Datei stimmt nach dem Verschieben nicht mehr', neu);
+    }
+    return neu;
   }
 }
 

@@ -36,6 +36,24 @@ class EinstellungenSeite extends StatelessWidget {
             ),
           ),
         Card(
+          child: Builder(
+            builder: (context) => ListTile(
+              leading: const Icon(Icons.verified_user_outlined),
+              title: const Text('Anmeldung prüfen'),
+              subtitle: Text('${zustand.profil?.name ?? '-'} (Benutzer-ID ${zustand.profil?.id ?? '-'}) auf ${zustand.konf.server}'),
+              onTap: () async {
+                final m = ScaffoldMessenger.of(context);
+                try {
+                  final pr = await zustand.api.profil();
+                  m.showSnackBar(SnackBar(content: Text('Der Token gehört zu «${pr.name}» (ID ${pr.id}${pr.superuser ? ', Superuser' : ''}).')));
+                } catch (e) {
+                  m.showSnackBar(SnackBar(content: Text('Prüfung fehlgeschlagen: $e')));
+                }
+              },
+            ),
+          ),
+        ),
+        Card(
           child: ListTile(
             leading: const Icon(Icons.logout),
             title: const Text('Abmelden'),
