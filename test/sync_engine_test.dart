@@ -57,7 +57,7 @@ class FakeDateien implements Dateien {
   Future<String> inPrivat(String von, {required String ordner, required DateiInfo erwartet}) async {
     final d = dateien[von];
     if (d == null || DateiInfo(d.$1.length, d.$2) != erwartet) throw const FileSystemException('weg');
-    final neu = p.join(ordner, internOrdner, p.basename(von));
+    final neu = p.join(ordner, internOrdner, 'v1', p.basename(von));
     dateien[neu] = dateien.remove(von)!;
     return neu;
   }
@@ -241,7 +241,7 @@ void main() {
     await e.ordnerSpeichern(ordner(aktion: AktionDanach.papierkorb));
     dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
     await durchlauf(e);
-    expect(korb.pfade, ['$ordnerPfad/$internOrdner/a.pdf']);
+    expect(korb.pfade, ['$ordnerPfad/$internOrdner/v1/a.pdf']);
     expect(speicher.alle('p.test|1').single.status, EintragStatus.fertig);
   });
 
@@ -266,7 +266,7 @@ void main() {
     dateien.lege('$ordnerPfad/a.pdf', 'inhalt');
     await durchlauf(e);
     expect(dateien.dateien.keys.where((k) => k.endsWith('/a.pdf')), isNotEmpty, reason: 'nie gelöscht');
-    expect(e.meldungen.any((m) => m.fehler), isTrue);
+    expect(e.meldungen.any((m) => m.fehler && m.text.contains(internOrdner)), isTrue, reason: 'Quarantäne-Pfad wird gemeldet');
   });
 
   test('Aktion nur, wenn der Server das Dokument gerade bestätigt (GET vor dem Verschieben)', () async {

@@ -1,0 +1,28 @@
+# Sicherheit der Ordner-Synchronisation
+
+Bedrohungsmodell: Ein Angreifer mit Schreibrecht im lokal überwachten Ordner des Nutzers
+(Dateien, Verknüpfungen und Unterordner austauschen).
+
+Abgedeckt:
+
+- Hochgeladen wird eine private Kopie, die aus EINEM Lesevorgang über ein geprüftes Handle
+  entsteht (POSIX `O_NOFOLLOW`, Windows `GetFinalPathNameByHandle`); Prüfsumme und Inhalt sind identisch.
+- Nur reguläre Dateien innerhalb des aufgelösten Ordners; Verknüpfungen werden nie verfolgt.
+- «Erledigt»: Quelle wird aufgelöst, muss im aufgelösten Ordner liegen, Grösse und Zeit werden
+  unmittelbar vor dem Umbenennen geprüft; Ziel muss im Ordner liegen.
+- Papierkorb: Die Datei wird zuerst in einen frisch angelegten, zufällig benannten privaten Ordner
+  (0700, Besitzer geprüft; Windows: ACL nur für den Benutzer) auf demselben Laufwerk verschoben,
+  dort erneut geprüft und direkt vor dem Aufruf nochmals; nur dieser Pfad geht an den Papierkorb.
+  Es wird nie endgültig gelöscht; bei Abweichungen bleibt die Datei in Quarantäne und der Pfad
+  steht in der Meldung.
+- Aktionen laufen nur nach serverseitiger Bestätigung des Dokuments; Kontowechsel verwerfen die Warteschlange.
+- Papierkorb-Aufrufe übergeben Pfade nur als Argument bzw. Umgebungsvariable, nie im Skripttext.
+
+Nicht abgedeckt (Restrisiko):
+
+- Zwischen der letzten Pfadprüfung und `rename` bleibt ein winziges Zeitfenster. Handle-basiertes
+  Umbenennen (`renameat` mit Verzeichnisdeskriptoren, Windows-Handle-Rename) ist nicht gebaut: Der
+  Aufwand steht in keinem Verhältnis, weil der schlimmste Fall ein falsch verschobener oder in den
+  Papierkorb gelegter Pfad im Besitz desselben Nutzers ist (wiederherstellbar; kein Löschen, keine
+  Codeausführung, kein Upload unter fremdem Konto).
+- Die Handle-Prüfungen unter macOS und Windows sind nur in CI übersetzt, nicht auf echten Geräten getestet.

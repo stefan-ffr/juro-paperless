@@ -431,6 +431,8 @@ class OrdnerSync extends ChangeNotifier {
     // unmittelbar vor dem Umbenennen wiederholt.
     Future<void> nachErledigt([String? von]) => dateien.verschieben(von ?? e.pfad, p.join(o.pfad, erledigtOrdner, p.relative(e.pfad, from: o.pfad)),
         ordner: o.pfad, erwartet: erwartet);
+    // Tatsächlicher Pfad im privaten Ordner; nur gesetzt, wenn inPrivat() gelang.
+    String? privat;
     try {
       switch (o.aktion) {
         case AktionDanach.erledigt:
@@ -438,28 +440,37 @@ class OrdnerSync extends ChangeNotifier {
         case AktionDanach.papierkorb:
           // Erst in den privaten Unterordner, dort erneut geprüft; nur dieser
           // Pfad geht an den Papierkorb, nie der Pfad im überwachten Ordner.
-          final privat = await dateien.inPrivat(e.pfad, ordner: o.pfad, erwartet: erwartet);
+          privat = await dateien.inPrivat(e.pfad, ordner: o.pfad, erwartet: erwartet);
+          // Direkt vor dem Aufruf den aufgelösten Pfad erneut prüfen.
+          if (await dateien.info(privat, ordner: o.pfad) != erwartet) {
+            throw FileSystemException('Die Datei stimmt vor dem Papierkorb nicht mehr', privat);
+          }
           try {
             await papierkorb.verschiebe(privat);
+            privat = null;
           } on PapierkorbNichtVerfuegbar catch (_) {
             await nachErledigt(privat);
+            privat = null;
             _hinweis(e, 'Der Papierkorb ist hier nicht verfügbar; die Datei wurde nach «Erledigt» verschoben.');
           } on FileSystemException catch (_) {
             await nachErledigt(privat);
+            privat = null;
             _hinweis(e, 'Der Papierkorb hat nicht funktioniert; die Datei wurde nach «Erledigt» verschoben.');
           }
         case AktionDanach.liegenLassen:
           break;
       }
     } catch (err) {
-      // Lag die Datei schon im privaten Unterordner, wieder zurücklegen (best effort).
-      final privat = p.join(o.pfad, internOrdner, p.basename(e.pfad));
-      try {
-        await dateien.verschieben(privat, e.pfad, ordner: o.pfad);
-      } catch (_) {
-        // war nicht dort oder Rückweg gescheitert: Datei bleibt, wo sie ist
+      var ort = '';
+      if (privat != null) {
+        // Nur den von inPrivat() gelieferten Pfad zurückführen, mit erwartet.
+        try {
+          await dateien.verschieben(privat, e.pfad, ordner: o.pfad, erwartet: erwartet);
+        } catch (_) {
+          ort = ' Die Datei liegt zur Sicherheit in: $privat';
+        }
       }
-      e.meldung = 'Übertragen, aber die Datei konnte nicht ${o.aktion == AktionDanach.erledigt ? 'verschoben' : 'in den Papierkorb gelegt'} werden.';
+      e.meldung = 'Übertragen, aber die Datei konnte nicht ${o.aktion == AktionDanach.erledigt ? 'verschoben' : 'in den Papierkorb gelegt'} werden.$ort';
       speicher.speichern(e);
       _melde('${p.basename(e.pfad)}: ${e.meldung}', fehler: true);
     }

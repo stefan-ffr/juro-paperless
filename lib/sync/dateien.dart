@@ -213,23 +213,68 @@ class SystemDateien implements Dateien {
     return ziel;
   }
 
+  /// Frischer, zufällig benannter Ordner (mkdtemp) unter [internOrdner],
+  /// verifiziert: echtes Verzeichnis, Besitzer = aktueller Benutzer, Modus 0700
+  /// (Windows: ACL nur für den Benutzer). Sonst Abbruch.
+  Future<Directory> _privaterOrdner(String echtOrdner) async {
+    final basis = Directory(p.join(echtOrdner, internOrdner));
+    if (await FileSystemEntity.type(basis.path, followLinks: false) == FileSystemEntityType.link) {
+      throw FileSystemException('Privater Ordner ist eine Verknüpfung', basis.path);
+    }
+    await basis.create(recursive: true);
+    final dir = await basis.createTemp('v');
+    try {
+      if (await FileSystemEntity.type(dir.path, followLinks: false) != FileSystemEntityType.directory) {
+        throw FileSystemException('Kein echtes Verzeichnis', dir.path);
+      }
+      if (Platform.isWindows) {
+        final user = Platform.environment['USERNAME'];
+        if (user == null || user.isEmpty) throw FileSystemException('Benutzername unbekannt', dir.path);
+        final r = await Process.run('icacls', [dir.path, '/inheritance:r', '/grant:r', '$user:(OI)(CI)F']);
+        if (r.exitCode != 0) throw FileSystemException('ACL konnte nicht gesetzt werden', dir.path);
+      } else {
+        final c = await Process.run('chmod', ['700', dir.path]);
+        if (c.exitCode != 0) throw FileSystemException('chmod fehlgeschlagen', dir.path);
+        if (dir.statSync().mode & 0x1ff != 0x1c0) throw FileSystemException('Modus ist nicht 0700', dir.path);
+        final ich = await Process.run('id', ['-u']);
+        final b = Platform.isMacOS ? ['-f', '%u', dir.path] : ['-c', '%u', dir.path];
+        final besitzer = await Process.run('stat', b);
+        if (ich.exitCode != 0 || besitzer.exitCode != 0 || '${ich.stdout}'.trim() != '${besitzer.stdout}'.trim()) {
+          throw FileSystemException('Besitzer ist nicht der aktuelle Benutzer', dir.path);
+        }
+      }
+    } catch (_) {
+      try {
+        await dir.delete();
+      } on FileSystemException {
+        // leer, bleibt höchstens als leerer Ordner liegen
+      }
+      rethrow;
+    }
+    return dir;
+  }
+
   @override
   Future<String> inPrivat(String von, {required String ordner, required DateiInfo erwartet}) async {
     final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
-    final dir = Directory(p.join(echtOrdner, internOrdner));
-    if (await FileSystemEntity.type(dir.path, followLinks: false) == FileSystemEntityType.link) {
-      throw FileSystemException('Privater Ordner ist eine Verknüpfung', dir.path);
+    final dir = await _privaterOrdner(echtOrdner);
+    final String neu;
+    try {
+      neu = await verschieben(von, p.join(dir.path, p.basename(von)), ordner: ordner, erwartet: erwartet);
+    } catch (_) {
+      try {
+        await dir.delete();
+      } on FileSystemException {
+        // nicht leer: Datei bleibt als Quarantäne
+      }
+      rethrow;
     }
-    await dir.create(recursive: true);
-    if (!Platform.isWindows) await Process.run('chmod', ['700', dir.path]);
-    final neu = await verschieben(von, p.join(dir.path, p.basename(von)), ordner: ordner, erwartet: erwartet);
-    // Erneute Prüfung am neuen Ort (Art, Grösse, Zeit); die Umbenennung
-    // erhält die Zeit. Stimmt etwas nicht, bleibt die Datei dort liegen und
-    // geht NICHT in den Papierkorb.
+    // Erneute Prüfung am neuen Ort; bei Abweichung bleibt die Datei dort
+    // (Quarantäne) und geht NICHT in den Papierkorb.
     final s = await File(neu).stat();
     if (await FileSystemEntity.type(neu, followLinks: false) != FileSystemEntityType.file ||
         DateiInfo(s.size, s.modified.millisecondsSinceEpoch) != erwartet) {
-      throw FileSystemException('Die Datei stimmt nach dem Verschieben nicht mehr', neu);
+      throw FileSystemException('Die Datei stimmt nach dem Verschieben nicht mehr (Quarantäne)', neu);
     }
     return neu;
   }

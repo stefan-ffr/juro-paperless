@@ -207,7 +207,7 @@ void main() {
       final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('inhalt');
       final s0 = a.statSync();
       final neu = await sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch));
-      expect(p.basename(p.dirname(neu)), internOrdner);
+      expect(p.basename(p.dirname(p.dirname(neu))), internOrdner);
       expect(File(neu).readAsStringSync(), 'inhalt');
       expect(a.existsSync(), isFalse);
       if (!Platform.isWindows) {
