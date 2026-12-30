@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../thema.dart';
 import '../zustand.dart';
 import '../dokumente/dokumente_seite.dart';
+import '../upload/upload_seite.dart';
 import 'dashboard_seite.dart';
 import 'einstellungen_seite.dart';
 
@@ -21,6 +22,7 @@ class NavEintrag {
 final List<NavEintrag> navEintraege = [
   NavEintrag('dashboard', 'Übersicht', Icons.home_outlined, (z) => DashboardSeite(zustand: z)),
   NavEintrag('dokumente', 'Dokumente', Icons.description_outlined, (z) => DokumenteSeite(zustand: z), recht: ('view', 'document')),
+  NavEintrag('hochladen', 'Hochladen', Icons.upload_file_outlined, (z) => UploadSeite(zustand: z), recht: ('add', 'document')),
   NavEintrag('einstellungen', 'Einstellungen', Icons.settings_outlined, (z) => EinstellungenSeite(zustand: z)),
 ];
 

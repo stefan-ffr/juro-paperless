@@ -23,6 +23,7 @@ dependencies:
   path: ^1.9.1
   pdfrx: ^3.9.2
   file_picker: ^13.6.3
+  desktop_drop: ^0.8.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
