@@ -11,7 +11,28 @@ enum Phase { laden, einrichten, anmelden, bereit }
 /// Gesamtzustand der App: Konfiguration, Anmeldung, angemeldete Person.
 class AppZustand extends ChangeNotifier {
   AppZustand({required this.anmeldung, required this.api, KonfSpeicher? konfSpeicher, this.desktop})
-      : _konfSpeicher = konfSpeicher ?? KonfSpeicher();
+      : _konfSpeicher = konfSpeicher ?? KonfSpeicher() {
+    anmeldung.addListener(_anmeldungGeaendert);
+  }
+
+  /// true, solange die App selbst abmeldet oder die Konfiguration wechselt.
+  bool _still = false;
+
+  /// Abmeldung von aussen (Token abgelaufen, Refresh gescheitert, Server
+  /// lehnt ab): sichtbar zur Anmeldung zurück.
+  void _anmeldungGeaendert() {
+    if (_still || phase != Phase.bereit || anmeldung.angemeldet) return;
+    _kontoVergessen();
+    fehler = 'Die Anmeldung ist abgelaufen. Bitte melden Sie sich erneut an.';
+    phase = Phase.anmelden;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    anmeldung.removeListener(_anmeldungGeaendert);
+    super.dispose();
+  }
 
   final Anmeldung anmeldung;
   final PaperlessApi api;
@@ -29,6 +50,13 @@ class AppZustand extends ChangeNotifier {
 
   /// Bereiche, bei denen der Server 403 meldete: Menüpunkt wird ausgeblendet.
   final Set<String> verboten = {};
+
+  /// Alles, was zum bisherigen Konto gehört, verwerfen.
+  void _kontoVergessen() {
+    profil = null;
+    stammdaten = const Stammdaten();
+    verboten.clear();
+  }
 
   Future<void> starten() async {
     final (k, bestaetigt) = await _konfSpeicher.laden();
@@ -48,14 +76,21 @@ class AppZustand extends ChangeNotifier {
   }
 
   Future<void> _profilLaden() async {
+    final sitzung = anmeldung.sitzung;
     try {
-      profil = await api.profil();
+      final p = await api.profil();
+      if (sitzung != anmeldung.sitzung) return;
+      profil = p;
       fehler = null;
       await stammdatenLaden();
+      if (sitzung != anmeldung.sitzung) return;
       phase = Phase.bereit;
     } on NichtAngemeldet {
+      if (sitzung != anmeldung.sitzung) return;
+      _kontoVergessen();
       phase = Phase.anmelden;
     } catch (e) {
+      if (sitzung != anmeldung.sitzung) return;
       // Offline beim Start: Anmeldung bleibt, die Oberfläche zeigt den Fehler.
       fehler = fehlerText(e);
       phase = Phase.bereit;
@@ -65,8 +100,12 @@ class AppZustand extends ChangeNotifier {
 
   /// Tags, Korrespondenten, Typen; Fehler (Netz) lassen die alten Werte stehen.
   Future<void> stammdatenLaden() async {
+    final sitzung = anmeldung.sitzung;
     try {
-      stammdaten = await api.stammdaten();
+      final sd = await api.stammdaten();
+      // Antwort einer früheren Sitzung (abgemeldet, Konto gewechselt): weg damit.
+      if (sitzung != anmeldung.sitzung) return;
+      stammdaten = sd;
       notifyListeners();
     } on NichtAngemeldet {
       rethrow;
@@ -77,15 +116,20 @@ class AppZustand extends ChangeNotifier {
   Future<void> konfBestaetigen(ServerKonf k) async {
     await _konfSpeicher.speichern(k);
     konf = k;
-    await anmeldung.konfSetzen(k);
-    profil = null;
-    verboten.clear();
+    _still = true;
+    try {
+      await anmeldung.konfSetzen(k);
+    } finally {
+      _still = false;
+    }
+    _kontoVergessen();
     phase = anmeldung.angemeldet ? Phase.bereit : Phase.anmelden;
     notifyListeners();
     if (anmeldung.angemeldet) await _profilLaden();
   }
 
   Future<void> anmelden() async {
+    _kontoVergessen();
     beschaeftigt = true;
     fehler = null;
     notifyListeners();
@@ -108,9 +152,14 @@ class AppZustand extends ChangeNotifier {
   }
 
   Future<void> abmelden() async {
-    await anmeldung.abmelden();
-    profil = null;
-    verboten.clear();
+    _still = true;
+    try {
+      await anmeldung.abmelden();
+    } finally {
+      _still = false;
+    }
+    fehler = null;
+    _kontoVergessen();
     phase = Phase.anmelden;
     notifyListeners();
   }

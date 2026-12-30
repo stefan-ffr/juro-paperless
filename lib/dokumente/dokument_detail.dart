@@ -23,6 +23,7 @@ class DokumentDetail extends StatefulWidget {
 class _DokumentDetailState extends State<DokumentDetail> {
   String? _meldung;
   bool _laedt = false;
+  late final Future<Uint8List> _vorschau = widget.zustand.api.vorschau(widget.dokument.id);
 
   Future<void> _download({required bool original}) async {
     final api = widget.zustand.api;
@@ -51,7 +52,6 @@ class _DokumentDetailState extends State<DokumentDetail> {
   Widget build(BuildContext context) {
     final d = widget.dokument;
     final sd = widget.zustand.stammdaten;
-    final api = widget.zustand.api;
     final cs = Theme.of(context).colorScheme;
     return Column(
       children: [
@@ -91,7 +91,12 @@ class _DokumentDetailState extends State<DokumentDetail> {
               ),
               VerticalDivider(width: 1, color: cs.outlineVariant),
               Expanded(
-                child: PdfViewer.uri(api.vorschauUrl(d.id), headers: api.bildKoepfe()),
+                child: FutureBuilder<Uint8List>(
+                  future: _vorschau,
+                  builder: (_, s) => s.hasData
+                      ? PdfViewer.data(s.data!, sourceName: 'dokument-${d.id}')
+                      : Center(child: s.hasError ? Text(fehlerText(s.error!)) : const CircularProgressIndicator()),
+                ),
               ),
             ],
           ),

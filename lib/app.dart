@@ -26,7 +26,8 @@ class JuroPaperlessApp extends StatelessWidget {
             Phase.laden => const Scaffold(body: Center(child: CircularProgressIndicator())),
             Phase.einrichten => EinrichtenSeite(zustand: zustand),
             Phase.anmelden => AnmeldenSeite(zustand: zustand),
-            Phase.bereit => Geruest(zustand: zustand),
+            // Neue Sitzung = neues Gerüst: Listen, Filter und Uploads des alten Kontos fallen weg.
+            Phase.bereit => Geruest(key: ValueKey(zustand.anmeldung.sitzung), zustand: zustand),
           },
         ),
       );

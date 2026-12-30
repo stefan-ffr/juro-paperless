@@ -29,8 +29,15 @@ class SicherSpeicher implements GeheimSpeicher {
 }
 
 class AnmeldungFehler implements Exception {
-  const AnmeldungFehler(this.meldung);
+  const AnmeldungFehler(this.meldung, {this.code});
   final String meldung;
+
+  /// Fehlercode von Paperless (allauth), z. B. `invalid_token`.
+  final String? code;
+
+  /// Paperless lehnt das id_token ab, weil es zu alt ist (`auth_time` vor
+  /// einem Passwortwechsel): nur eine frische Anmeldung hilft.
+  bool get tokenUnbrauchbar => code == 'invalid_token';
 
   @override
   String toString() => meldung;
@@ -71,12 +78,24 @@ class Anmeldung extends ChangeNotifier {
   String? _refresh;
   Future<String?>? _laufend;
 
+  /// Nach «invalid_token»: die nächste Browser-Anmeldung erzwingt eine neue
+  /// Eingabe (`prompt=login`), sonst liefert authentik die alte Sitzung mit
+  /// derselben alten `auth_time` zurück.
+  bool _erzwingeLogin = false;
+
   /// Zählt Abmeldungen und Konfigurationswechsel. Ein laufender Vorgang
   /// (Anmelden, Erneuern) hält die Zahl zu Beginn fest und verwirft sein
   /// Ergebnis, wenn sie sich inzwischen geändert hat: Sonst könnte ein
   /// langsamer Vorgang nach «Abmelden» oder einem Serverwechsel einen Token
   /// des alten Servers wieder setzen und speichern.
   int _generation = 0;
+
+  /// Nummer der aktuellen Sitzung. Ändert sich bei Abmelden, Serverwechsel und
+  /// jeder neuen Anmeldung (das Konto kann ein anderes sein), nicht bei der
+  /// stillen Token-Erneuerung. Zustände, die zu einem Konto gehören
+  /// (Listen, Stammdaten, Uploads), halten sie fest und verwerfen Ergebnisse
+  /// einer älteren Sitzung.
+  int get sitzung => _generation;
 
   ServerKonf get konf => _konf;
   bool get angemeldet => _token != null;
@@ -118,12 +137,22 @@ class Anmeldung extends ChangeNotifier {
   Future<void> anmelden() async {
     final gen = _generation;
     final konf = _konf;
-    final ids = await _browserAnmeldung(konf, gen);
-    final access = await _austauschen(konf, gen, ids.idToken);
+    var ids = await _browserAnmeldung(konf, gen, neu: _erzwingeLogin);
+    ({String token}) access;
+    try {
+      access = await _austauschen(konf, gen, ids.idToken);
+    } on AnmeldungFehler catch (e) {
+      if (!e.tokenUnbrauchbar || _erzwingeLogin) rethrow;
+      // Einmal mit erzwungener Neuanmeldung wiederholen.
+      ids = await _browserAnmeldung(konf, gen, neu: true);
+      access = await _austauschen(konf, gen, ids.idToken);
+    }
     _gueltig(gen);
+    _erzwingeLogin = false;
+    _generation++;
     _token = access.token;
     _refresh = ids.refresh ?? _refresh;
-    await _speichern(konf, gen);
+    await _speichern(konf, gen + 1);
     notifyListeners();
   }
 
@@ -181,7 +210,18 @@ class Anmeldung extends ChangeNotifier {
       await abmelden();
       return null;
     }
-    final access = await _austauschen(konf, gen, idToken);
+    final ({String token}) access;
+    try {
+      access = await _austauschen(konf, gen, idToken);
+    } on AnmeldungFehler catch (e) {
+      if (e.tokenUnbrauchbar) {
+        // Passwort geändert o. Ä.: sichtbar neu anmelden, mit erzwungener Eingabe.
+        await abmelden();
+        _erzwingeLogin = true;
+        return null;
+      }
+      rethrow;
+    }
     _gueltig(gen);
     _token = access.token;
     final neuesRefresh = j['refresh_token'] as String?;
@@ -207,7 +247,7 @@ class Anmeldung extends ChangeNotifier {
     return (authorize: az, token: tk);
   }
 
-  Future<({String idToken, String? refresh})> _browserAnmeldung(ServerKonf konf, int gen) async {
+  Future<({String idToken, String? refresh})> _browserAnmeldung(ServerKonf konf, int gen, {bool neu = false}) async {
     final oidc = await _oidc(konf);
     _gueltig(gen);
     final p = Pkce.neu();
@@ -223,6 +263,8 @@ class Anmeldung extends ChangeNotifier {
         'state': p.state,
         'code_challenge': p.challenge,
         'code_challenge_method': 'S256',
+        if (neu) 'prompt': 'login',
+        if (neu) 'max_age': '0',
       });
     });
     _gueltig(gen);
@@ -275,7 +317,7 @@ class Anmeldung extends ChangeNotifier {
     final meta = j['meta'] is Map ? j['meta'] as Map : const {};
     final access = meta['access_token'] as String?;
     if (antwort.statusCode != 200 || access == null || access.isEmpty) {
-      throw AnmeldungFehler(_tauschFehler(antwort.statusCode, j));
+      throw AnmeldungFehler(_tauschFehler(antwort.statusCode, j), code: _tauschCode(j));
     }
     final sitzung = meta['session_token'] as String?;
     if (sitzung != null) {
@@ -283,6 +325,12 @@ class Anmeldung extends ChangeNotifier {
       unawaited(_client.delete(_headless(konf, 'auth/session'), headers: {'X-Session-Token': sitzung, 'Accept': 'application/json'}).then((_) {}, onError: (_) {}));
     }
     return (token: access);
+  }
+
+  static String? _tauschCode(Map<String, dynamic> j) {
+    final fehler = j['errors'];
+    if (fehler is List && fehler.isNotEmpty && fehler.first is Map) return (fehler.first as Map)['code'] as String?;
+    return null;
   }
 
   static String _tauschFehler(int status, Map<String, dynamic> j) {

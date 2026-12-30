@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -143,9 +144,18 @@ class PaperlessApi {
   /// Kopfzeilen für Bilder und PDFs (die Server verlangen den Token).
   Map<String, String> bildKoepfe() => {'Authorization': 'Token ${anmeldung.token}'};
 
-  Uri vorschauUrl(int id) => url('documents/$id/preview/');
   Uri vorlageUrl(int id) => url('documents/$id/thumb/');
   Uri downloadUrl(int id, {bool original = false}) => url('documents/$id/download/', original ? {'original': 'true'} : null);
+
+  /// Vorschau-PDF im Speicher laden. Bewusst nicht per URL an den Viewer
+  /// (pdfrx würde sie auf der Platte zwischenspeichern und nach dem Abmelden
+  /// liegen lassen).
+  Future<Uint8List> vorschau(int id) async {
+    final r = await senden((t) => http.Request('GET', url('documents/$id/preview/'))..headers.addAll(_koepfe(t)));
+    final a = await http.Response.fromStream(r);
+    if (a.statusCode >= 400) throw ApiFehler(a.statusCode, _meldung(a));
+    return a.bodyBytes;
+  }
 
   /// Datei laden; liefert Bytes und den vom Server genannten Dateinamen.
   Future<({List<int> bytes, String? name})> herunterladen(int id, {bool original = false}) async {

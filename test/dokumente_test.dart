@@ -11,6 +11,9 @@ import 'package:juro_paperless/konfiguration/konfiguration.dart';
 
 class FesteAnmeldung extends Anmeldung {
   FesteAnmeldung() : super(konf: const ServerKonf(server: 'https://p.test', issuer: 'https://s.test/o/x/'));
+  int nummer = 1;
+  @override
+  int get sitzung => nummer;
   @override
   String? get token => 'tok';
 }
@@ -116,5 +119,32 @@ void main() {
     await m2.laden();
     expect(m2.seite, 1);
     expect(m2.dokumente, hasLength(1));
+  });
+
+  test('Modell: Antwort einer früheren Sitzung (Kontowechsel) wird verworfen', () async {
+    final tor = Completer<void>();
+    final anm = FesteAnmeldung();
+    final m = DokumenteModell(api: PaperlessApi(anmeldung: anm, client: MockClient((r) async {
+      await tor.future;
+      return json({'count': 1, 'results': [doc(1, titel: 'Fremdes Konto')]});
+    })));
+    final lauf = m.laden();
+    anm.nummer = 2; // abgemeldet und anders angemeldet
+    tor.complete();
+    await lauf;
+    expect(m.dokumente, isEmpty);
+    expect(m.gesamt, 0);
+  });
+
+  test('Modell: nach dispose keine Benachrichtigung mehr', () async {
+    final tor = Completer<void>();
+    final m = DokumenteModell(api: apiMit((r) async {
+      await tor.future;
+      return json({'count': 0, 'results': []});
+    }));
+    final lauf = m.laden();
+    m.dispose();
+    tor.complete();
+    await lauf; // würde bei notifyListeners nach dispose werfen
   });
 }
