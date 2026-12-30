@@ -1,0 +1,99 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../thema.dart';
+import '../zustand.dart';
+import 'dashboard_seite.dart';
+import 'einstellungen_seite.dart';
+
+/// Ein Eintrag der Seitenleiste. [recht] = (Aktion, Modell); fehlt das Recht
+/// oder meldete der Server 403, bleibt der Punkt weg.
+class NavEintrag {
+  const NavEintrag(this.id, this.titel, this.icon, this.seite, {this.recht});
+
+  final String id;
+  final String titel;
+  final IconData icon;
+  final Widget Function(AppZustand) seite;
+  final (String, String)? recht;
+}
+
+final List<NavEintrag> navEintraege = [
+  NavEintrag('dashboard', 'Übersicht', Icons.home_outlined, (z) => DashboardSeite(zustand: z)),
+  NavEintrag('einstellungen', 'Einstellungen', Icons.settings_outlined, (z) => EinstellungenSeite(zustand: z)),
+];
+
+/// Hauptfenster: grüne Kopfzeile, dunkle Seitenleiste, Inhalt.
+class Geruest extends StatefulWidget {
+  const Geruest({super.key, required this.zustand});
+
+  final AppZustand zustand;
+
+  @override
+  State<Geruest> createState() => _GeruestState();
+}
+
+class _GeruestState extends State<Geruest> {
+  String _aktiv = 'dashboard';
+
+  List<NavEintrag> get _sichtbar => [
+        for (final e in navEintraege)
+          if (e.recht == null || widget.zustand.darf(e.recht!.$1, e.recht!.$2)) e,
+      ];
+
+  @override
+  Widget build(BuildContext context) {
+    final z = widget.zustand;
+    final eintraege = _sichtbar;
+    final aktiv = eintraege.firstWhere((e) => e.id == _aktiv, orElse: () => eintraege.first);
+    return Scaffold(
+      body: Column(
+        children: [
+          Container(
+            height: 48,
+            color: PaperlessFarben.gruen,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                const Icon(Icons.description_outlined, color: Colors.white, size: 22),
+                const SizedBox(width: 10),
+                const Text('Juro Paperless', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 16)),
+                const Spacer(),
+                Text(z.profil?.name ?? '', style: const TextStyle(color: Colors.white)),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Row(
+              children: [
+                Container(
+                  width: 210,
+                  color: PaperlessFarben.seitenleiste,
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    children: [
+                      for (final e in eintraege)
+                        ListTile(
+                          dense: true,
+                          selected: e.id == aktiv.id,
+                          selectedTileColor: Colors.white12,
+                          iconColor: PaperlessFarben.seitenleisteText,
+                          selectedColor: Colors.white,
+                          textColor: PaperlessFarben.seitenleisteText,
+                          leading: Icon(e.icon, size: 20),
+                          title: Text(e.titel),
+                          onTap: () => setState(() => _aktiv = e.id),
+                        ),
+                    ],
+                  ),
+                ),
+                Expanded(child: aktiv.seite(z)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+List<String> sichtbareIds(AppZustand z) => [for (final e in navEintraege) if (e.recht == null || z.darf(e.recht!.$1, e.recht!.$2)) e.id];

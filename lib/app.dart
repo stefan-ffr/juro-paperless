@@ -1,0 +1,30 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'seiten/anmelden_seite.dart';
+import 'seiten/einrichten_seite.dart';
+import 'seiten/geruest.dart';
+import 'thema.dart';
+import 'zustand.dart';
+
+class JuroPaperlessApp extends StatelessWidget {
+  const JuroPaperlessApp({super.key, required this.zustand});
+
+  final AppZustand zustand;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'Juro Paperless',
+        debugShowCheckedModeBanner: false,
+        theme: paperlessThema(Brightness.light),
+        darkTheme: paperlessThema(Brightness.dark),
+        home: ListenableBuilder(
+          listenable: zustand,
+          builder: (context, _) => switch (zustand.phase) {
+            Phase.laden => const Scaffold(body: Center(child: CircularProgressIndicator())),
+            Phase.einrichten => EinrichtenSeite(zustand: zustand),
+            Phase.anmelden => AnmeldenSeite(zustand: zustand),
+            Phase.bereit => Geruest(zustand: zustand),
+          },
+        ),
+      );
+}

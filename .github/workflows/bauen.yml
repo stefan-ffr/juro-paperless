@@ -1,0 +1,72 @@
+# Bauen: prüft, dass die nativen Teile kompilieren. Nur die Plattformen, deren
+# Dateien sich geändert haben.
+name: Bauen
+
+on:
+  workflow_dispatch:
+    inputs:
+      plattformen:
+        description: 'Kommagetrennt: linux,windows,macos'
+        default: 'linux'
+  pull_request:
+    paths: ['linux/**', 'windows/**', 'macos/**', 'lib/main.dart', 'lib/desktop/**', 'pubspec.yaml', 'pubspec.lock', '.github/workflows/bauen.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bauen-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  auswahl:
+    runs-on: ubuntu-latest
+    outputs:
+      linux: ${{ steps.f.outputs.linux == 'true' || contains(inputs.plattformen, 'linux') }}
+      windows: ${{ steps.f.outputs.windows == 'true' || contains(inputs.plattformen, 'windows') }}
+      macos: ${{ steps.f.outputs.macos == 'true' || contains(inputs.plattformen, 'macos') }}
+    steps:
+      - uses: actions/checkout@v5
+        if: github.event_name != 'workflow_dispatch'
+      - uses: dorny/paths-filter@v3
+        id: f
+        if: github.event_name != 'workflow_dispatch'
+        with:
+          filters: |
+            linux: ['linux/**', 'pubspec.*', 'lib/main.dart', 'lib/desktop/**', '.github/workflows/bauen.yml']
+            windows: ['windows/**', 'pubspec.*']
+            macos: ['macos/**', 'pubspec.*']
+
+  linux:
+    needs: auswahl
+    if: needs.auswahl.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libgtk-3-dev libx11-dev libxi-dev libsecret-1-dev
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, flutter-version: '3.50.3', cache: true }
+      - run: flutter build linux --release
+
+  windows:
+    needs: auswahl
+    if: needs.auswahl.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, flutter-version: '3.50.3', cache: true }
+      - run: flutter build windows --release
+
+  macos:
+    needs: auswahl
+    if: needs.auswahl.outputs.macos == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, flutter-version: '3.50.3', cache: true }
+      - run: flutter build macos --release
