@@ -297,5 +297,15 @@ void main() {
       await expectLater(sd.inPrivat(a.path, ordner: ordner.path, erwartet: DateiInfo(s0.size, s0.modified.millisecondsSinceEpoch)), throwsA(anyOf(isA<FileSystemException>(), isA<AktionVerboten>())));
       expect(a.existsSync(), isTrue);
     });
+
+    test('verschieben: fehlende Zielordner entstehen mit 0700, auch bei umask 002', () async {
+      if (Platform.isWindows) return;
+      final a = File(p.join(ordner.path, 'a.pdf'))..writeAsStringSync('x');
+      final ziel = await sd.verschieben(a.path, p.join(ordner.path, 'Erledigt', 'u1', 'u2', 'a.pdf'), ordner: ordner.path);
+      for (final d in [p.join(ordner.path, 'Erledigt'), p.join(ordner.path, 'Erledigt', 'u1'), p.dirname(ziel)]) {
+        expect(Directory(d).statSync().mode & 0x1ff, 0x1c0, reason: d);
+      }
+      expect(File(ziel).existsSync(), isTrue);
+    });
   });
 }

@@ -231,11 +231,26 @@ class SystemDateien implements Dateien {
     final echtVorhanden = await Directory(vorhanden).resolveSymbolicLinks();
     final zProblem = await _kettenProblem(echtOrdner, echtVorhanden);
     if (zProblem != null) throw AktionVerboten(zProblem);
-    await Directory(zielOrdner).create(recursive: true);
+    // Fehlende Zielordner einzeln anlegen und auf 0700 setzen (umask 002
+    // darf keine unsicheren Ordner erzeugen).
+    final fehlend = <String>[];
+    for (var d = zielOrdner; d != vorhanden && p.dirname(d) != d; d = p.dirname(d)) {
+      fehlend.insert(0, d);
+    }
+    for (final d in fehlend) {
+      await Directory(d).create();
+      if (!Platform.isWindows) {
+        final c = await Process.run('chmod', ['700', d]);
+        if (c.exitCode != 0) throw AktionVerboten('Zielordner konnte nicht abgesichert werden');
+      }
+    }
     final echtZiel = await Directory(zielOrdner).resolveSymbolicLinks();
     if (echtZiel != echtOrdner && !_innerhalb(echtOrdner, echtZiel)) {
       throw FileSystemException('Ziel liegt ausserhalb des überwachten Ordners', nach);
     }
+    // Ganze Kette bis zum Ziel erneut prüfen, bevor umbenannt wird.
+    final z2 = await _kettenProblem(echtOrdner, echtZiel);
+    if (z2 != null) throw AktionVerboten(z2);
     final echtVon = await _quelle(von, echtOrdner, erwartet);
     final qProblem = await _kettenProblem(echtOrdner, p.dirname(echtVon));
     if (qProblem != null) throw AktionVerboten(qProblem);
