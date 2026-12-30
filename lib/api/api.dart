@@ -1,9 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
 
 import '../anmeldung/anmeldung.dart';
+import '../anmeldung/rueckweg.dart' show AnmeldungAbgebrochen;
 import 'fehler.dart';
 import 'modelle.dart';
 
@@ -37,20 +40,39 @@ class PaperlessApi {
       };
 
   /// Sendet [bauen]; bei 401 einmal mit neuem Token.
+  ///
+  /// Die Sitzung wird mit dem Token festgehalten. Wechselt das Konto (oder
+  /// wird abgemeldet), bevor die Antwort da ist, wird weder wiederholt noch
+  /// abgemeldet: Sonst landete ein schreibender Aufruf (Upload, PATCH, …)
+  /// beim neuen Konto, oder ein veralteter 401 meldete es ab.
   Future<http.StreamedResponse> senden(http.BaseRequest Function(String token) bauen) async {
-    var t = anmeldung.token;
+    final sitzung = anmeldung.sitzung;
+    final t = anmeldung.token;
     if (t == null) throw const NichtAngemeldet();
     var r = await _client.send(bauen(t)).timeout(const Duration(seconds: 60));
+    if (sitzung != anmeldung.sitzung) {
+      await r.stream.drain<void>();
+      throw const SitzungGewechselt();
+    }
+    if (r.statusCode != 401) return r;
+    await r.stream.drain<void>();
+    final String? neu;
+    try {
+      neu = await anmeldung.neuHolen();
+    } on AnmeldungAbgebrochen {
+      throw const SitzungGewechselt();
+    }
+    if (neu == null) throw const NichtAngemeldet();
+    if (sitzung != anmeldung.sitzung) throw const SitzungGewechselt();
+    r = await _client.send(bauen(neu)).timeout(const Duration(seconds: 60));
+    if (sitzung != anmeldung.sitzung) {
+      await r.stream.drain<void>();
+      throw const SitzungGewechselt();
+    }
     if (r.statusCode == 401) {
       await r.stream.drain<void>();
-      t = await anmeldung.neuHolen();
-      if (t == null) throw const NichtAngemeldet();
-      r = await _client.send(bauen(t)).timeout(const Duration(seconds: 60));
-      if (r.statusCode == 401) {
-        await r.stream.drain<void>();
-        await anmeldung.abmelden();
-        throw const NichtAngemeldet();
-      }
+      await anmeldung.abmelden();
+      throw const NichtAngemeldet();
     }
     return r;
   }
@@ -171,6 +193,56 @@ class PaperlessApi {
     if (utf != null) return Uri.decodeComponent(utf.group(1)!);
     final m = RegExp(r'filename="?([^";]+)"?', caseSensitive: false).firstMatch(kopf);
     return m?.group(1);
+  }
+
+  /// Felder eines Dokuments ändern (PATCH). Nur übergebene Schlüssel werden
+  /// gesendet; `null` als Wert löscht Korrespondent bzw. Typ.
+  Future<Dokument> dokumentAendern(int id, Map<String, Object?> felder) async =>
+      Dokument.ausJson(await patch('documents/$id/', felder) as Map<String, dynamic>);
+
+  /// Datei hochladen wie die Weboberfläche (`from_webui`, damit die
+  /// KI-Benennung wie im Web läuft). Liefert die Aufgaben-ID. Vorgaben für
+  /// Tags und Korrespondent gewinnen gegen die automatische Zuordnung.
+  Future<String> hochladen(String pfad, {String? dateiname, Set<int> tags = const {}, int? korrespondent, int? typ, String? titel}) async {
+    final r = await senden((t) {
+      final a = http.MultipartRequest('POST', url('documents/post_document/'));
+      a.headers.addAll(_koepfe(t));
+      a.fields['from_webui'] = 'true';
+      if (titel != null) a.fields['title'] = titel;
+      if (korrespondent != null) a.fields['correspondent'] = '$korrespondent';
+      if (typ != null) a.fields['document_type'] = '$typ';
+      // Mehrere Tags: das Feld mehrfach senden. `fields` kennt nur einen Wert
+      // je Name, deshalb als Teile ohne Dateinamen.
+      for (final tag in tags) {
+        a.files.add(http.MultipartFile.fromString('tags', '$tag'));
+      }
+      final datei = File(pfad);
+      a.files.add(http.MultipartFile('document', datei.openRead(), datei.lengthSync(), filename: dateiname ?? p.basename(pfad)));
+      return a;
+    });
+    final antwort = await http.Response.fromStream(r);
+    if (antwort.statusCode >= 400) throw ApiFehler(antwort.statusCode, _meldung(antwort), daten: _json(antwort));
+    final j = _json(antwort);
+    // Der Server antwortet mit der Aufgaben-UUID als JSON-Text.
+    if (j is String && j.isNotEmpty) return j;
+    throw const ApiFehler(502, 'Der Server hat keine Aufgabe zurückgegeben.');
+  }
+
+  /// Stand einer Aufgabe (`/api/tasks/?task_id=`); null, solange sie nicht
+  /// gelistet ist.
+  Future<Aufgabe?> aufgabe(String id) async {
+    final j = await get('tasks/', query: {'task_id': id});
+    final liste = j is Map ? (j['results'] as List? ?? const []) : (j as List? ?? const []);
+    if (liste.isEmpty) return null;
+    return Aufgabe.ausJson(liste.first as Map<String, dynamic>);
+  }
+
+  /// Dokument mit dieser Prüfsumme (SHA-256 oder MD5, je nach Länge) schon da?
+  /// Liefert die Dokument-ID oder null.
+  Future<int?> dokumentMitPruefsumme(String hex) async {
+    final j = await get('documents/', query: {'checksum__iexact': hex, 'page_size': 1, 'fields': 'id'}) as Map<String, dynamic>;
+    final r = j['results'] as List;
+    return r.isEmpty ? null : ((r.first as Map)['id'] as num).toInt();
   }
 
   /// Server-Version aus dem Antwortkopf `x-version` (nur Anzeige).

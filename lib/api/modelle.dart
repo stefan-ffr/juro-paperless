@@ -148,3 +148,34 @@ class DokumentFilter {
         if (suche.isEmpty) 'ordering': sortierung,
       };
 }
+
+enum AufgabenStatus { wartet, laeuft, erfolg, fehler, unbekannt }
+
+/// Verarbeitung eines Uploads in Paperless (Consumer-Aufgabe).
+class Aufgabe {
+  const Aufgabe(this.status, {this.dokumentId, this.meldung});
+
+  factory Aufgabe.ausJson(Map<String, dynamic> j) {
+    final roh = '${j['status'] ?? ''}'.toUpperCase();
+    final doc = j['related_document'];
+    return Aufgabe(
+      switch (roh) {
+        'PENDING' => AufgabenStatus.wartet,
+        'STARTED' => AufgabenStatus.laeuft,
+        'SUCCESS' => AufgabenStatus.erfolg,
+        'FAILURE' || 'REVOKED' => AufgabenStatus.fehler,
+        _ => AufgabenStatus.unbekannt,
+      },
+      dokumentId: doc is num ? doc.toInt() : int.tryParse('${doc ?? ''}'),
+      meldung: j['result'] is String ? j['result'] as String : null,
+    );
+  }
+
+  final AufgabenStatus status;
+
+  /// Dokument, das aus dem Upload entstand (`related_document`), nur bei Erfolg.
+  final int? dokumentId;
+  final String? meldung;
+
+  bool get fertig => status == AufgabenStatus.erfolg || status == AufgabenStatus.fehler;
+}
