@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -11,25 +12,53 @@ class DateiInfo {
   final int mtime;
 
   @override
-  bool operator ==(Object o) => o is DateiInfo && o.groesse == groesse && o.mtime == mtime;
+  bool operator ==(Object other) => other is DateiInfo && other.groesse == groesse && other.mtime == mtime;
 
   @override
   int get hashCode => Object.hash(groesse, mtime);
 }
 
+/// Private Kopie einer geprüften Datei samt Prüfsummen, aus EINEM Lesevorgang.
+/// Hochgeladen wird die Kopie, nicht das Original: Was gehasht wurde, ist
+/// genau das, was hochgeladen wird, und ein Austausch des Originals (Symlink,
+/// Änderung) nach der Prüfung bleibt wirkungslos.
+class GepruefteKopie {
+  // ignore: prefer_initializing_formals
+  GepruefteKopie({required this.pfad, required this.groesse, required this.sha256, required this.md5, required Future<void> Function() weg}) : _weg = weg;
+
+  final String pfad;
+  final int groesse;
+  final String sha256;
+  final String md5;
+  final Future<void> Function() _weg;
+
+  /// Kopie und ihren privaten Ordner löschen.
+  Future<void> verwerfen() => _weg();
+}
+
 /// Zugriff aufs Dateisystem; in Tests durch eine Attrappe ersetzt.
 abstract class Dateien {
-  /// Alle Dateien (rekursiv) unter [ordner].
+  /// Alle regulären Dateien (rekursiv) unter [ordner]; Verknüpfungen werden nie verfolgt.
   Future<List<String>> liste(String ordner);
 
-  /// null = Datei gibt es nicht (mehr).
-  Future<DateiInfo?> info(String pfad);
+  /// null = keine reguläre Datei innerhalb von [ordner] (weg, Symlink, ausserhalb).
+  Future<DateiInfo?> info(String pfad, {required String ordner});
 
-  Future<String> sha256Hex(String pfad);
-  Future<String> md5Hex(String pfad);
+  /// Liest die Datei EINMAL in eine private Kopie und berechnet dabei SHA-256
+  /// und MD5. null = keine reguläre Datei innerhalb von [ordner].
+  Future<GepruefteKopie?> kopieren(String pfad, {required String ordner});
 
-  /// Verschiebt, ohne etwas zu überschreiben; liefert den Zielpfad.
-  Future<String> verschieben(String von, String nach);
+  /// Verschiebt, ohne etwas zu überschreiben und ohne Verknüpfungen zu
+  /// verfolgen; liefert den Zielpfad. Das Ziel muss innerhalb von [ordner] liegen.
+  Future<String> verschieben(String von, String nach, {required String ordner});
+}
+
+class _Merker implements Sink<Digest> {
+  Digest? wert;
+  @override
+  void add(Digest d) => wert = d;
+  @override
+  void close() {}
 }
 
 class SystemDateien implements Dateien {
@@ -38,15 +67,28 @@ class SystemDateien implements Dateien {
     final d = Directory(ordner);
     if (!await d.exists()) throw FileSystemException('Ordner nicht erreichbar', ordner);
     final aus = <String>[];
-    // Verknüpfungen nicht folgen: keine Schleifen, kein Ausbruch aus dem Ordner.
     await for (final e in d.list(recursive: true, followLinks: false)) {
       if (e is File) aus.add(e.path);
     }
     return aus;
   }
 
+  /// Reguläre Datei (kein Symlink), und der aufgelöste Pfad liegt im
+  /// aufgelösten Ordner (auch bei verlinkten Elternordnern).
+  Future<bool> _regulaerInnerhalb(String pfad, String ordner) async {
+    try {
+      if (await FileSystemEntity.type(pfad, followLinks: false) != FileSystemEntityType.file) return false;
+      final echtDatei = await File(pfad).resolveSymbolicLinks();
+      final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
+      return p.isWithin(echtOrdner, echtDatei);
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   @override
-  Future<DateiInfo?> info(String pfad) async {
+  Future<DateiInfo?> info(String pfad, {required String ordner}) async {
+    if (!await _regulaerInnerhalb(pfad, ordner)) return null;
     try {
       final s = await File(pfad).stat();
       if (s.type != FileSystemEntityType.file) return null;
@@ -57,20 +99,67 @@ class SystemDateien implements Dateien {
   }
 
   @override
-  Future<String> sha256Hex(String pfad) async => (await sha256.bind(File(pfad).openRead()).first).toString();
+  Future<GepruefteKopie?> kopieren(String pfad, {required String ordner}) async {
+    if (!await _regulaerInnerhalb(pfad, ordner)) return null;
+    // mkdtemp: Ordner nur für den Benutzer (0700 unter Linux/macOS, Profil unter Windows).
+    final tmp = await Directory.systemTemp.createTemp('juro-paperless-');
+    Future<void> weg() async {
+      try {
+        await tmp.delete(recursive: true);
+      } on FileSystemException {
+        // beim nächsten Start räumt das Betriebssystem den Temp-Ordner auf
+      }
+    }
+
+    try {
+      final ziel = File(p.join(tmp.path, 'upload${p.extension(pfad)}'));
+      final aus = ziel.openWrite();
+      final sha = _Merker(), md = _Merker();
+      final shaIn = sha256.startChunkedConversion(sha), mdIn = md5.startChunkedConversion(md);
+      var n = 0;
+      try {
+        // Ein einziger Lesevorgang für Prüfsummen und Kopie.
+        await for (final teil in File(pfad).openRead()) {
+          shaIn.add(teil);
+          mdIn.add(teil);
+          aus.add(teil);
+          n += teil.length;
+        }
+      } finally {
+        await aus.close();
+      }
+      shaIn.close();
+      mdIn.close();
+      // Nach dem Lesen nochmals prüfen: wurde der Pfad inzwischen ausgetauscht?
+      if (!await _regulaerInnerhalb(pfad, ordner)) {
+        await weg();
+        return null;
+      }
+      return GepruefteKopie(pfad: ziel.path, groesse: n, sha256: sha.wert.toString(), md5: md.wert.toString(), weg: weg);
+    } catch (_) {
+      await weg();
+      rethrow;
+    }
+  }
 
   @override
-  Future<String> md5Hex(String pfad) async => (await md5.bind(File(pfad).openRead()).first).toString();
-
-  @override
-  Future<String> verschieben(String von, String nach) async {
-    var ziel = nach;
+  Future<String> verschieben(String von, String nach, {required String ordner}) async {
+    if (await FileSystemEntity.type(von, followLinks: false) != FileSystemEntityType.file) {
+      throw FileSystemException('Keine reguläre Datei', von);
+    }
+    final zielOrdner = p.dirname(nach);
+    await Directory(zielOrdner).create(recursive: true);
+    final echtOrdner = await Directory(ordner).resolveSymbolicLinks();
+    final echtZiel = await Directory(zielOrdner).resolveSymbolicLinks();
+    if (echtZiel != echtOrdner && !p.isWithin(echtOrdner, echtZiel)) {
+      throw FileSystemException('Ziel liegt ausserhalb des überwachten Ordners', nach);
+    }
+    var ziel = p.join(echtZiel, p.basename(nach));
     var n = 2;
-    while (await FileSystemEntity.type(ziel) != FileSystemEntityType.notFound) {
-      ziel = p.join(p.dirname(nach), '${p.basenameWithoutExtension(nach)} ($n)${p.extension(nach)}');
+    while (await FileSystemEntity.type(ziel, followLinks: false) != FileSystemEntityType.notFound) {
+      ziel = p.join(echtZiel, '${p.basenameWithoutExtension(nach)} ($n)${p.extension(nach)}');
       n++;
     }
-    await Directory(p.dirname(ziel)).create(recursive: true);
     await File(von).rename(ziel);
     return ziel;
   }
@@ -82,25 +171,52 @@ abstract class Papierkorb {
   Future<void> verschiebe(String pfad);
 }
 
-class SystemPapierkorb implements Papierkorb {
-  @override
-  Future<void> verschiebe(String pfad) async {
-    final ProcessResult r;
-    if (Platform.isLinux) {
-      r = await Process.run('gio', ['trash', '--', pfad]);
-    } else if (Platform.isMacOS) {
-      r = await Process.run('osascript', ['-e', 'on run argv', '-e', 'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)', '-e', 'end run', pfad]);
-    } else if (Platform.isWindows) {
-      r = await Process.run('powershell', [
+/// Aufruf eines Hilfsprogramms. Der Dateipfad kommt NIE in einen Skript-Text:
+/// unter Linux und macOS als eigenes Argument (keine Shell), unter Windows
+/// nur über eine Umgebungsvariable.
+class TrashBefehl {
+  const TrashBefehl(this.programm, this.argumente, [this.umgebung = const {}]);
+  final String programm;
+  final List<String> argumente;
+  final Map<String, String> umgebung;
+}
+
+/// Umgebungsvariable, in der der Pfad an PowerShell geht.
+const trashPfadVariable = 'JURO_TRASH_PATH';
+
+TrashBefehl trashBefehl(String system, String pfad) {
+  switch (system) {
+    case 'linux':
+      return TrashBefehl('gio', ['trash', '--', pfad]);
+    case 'macos':
+      // Fester Skripttext; der Pfad ist das einzige Argument von «run argv».
+      return TrashBefehl('osascript', [
+        '-e', 'on run argv',
+        '-e', 'tell application "Finder" to delete (POSIX file (item 1 of argv) as alias)',
+        '-e', 'end run',
+        pfad,
+      ]);
+    case 'windows':
+      return const TrashBefehl('powershell', [
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        r'Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($args[0], "OnlyErrorDialogs", "SendToRecycleBin")',
-        pfad,
-      ]);
-    } else {
-      throw UnsupportedError('Kein Papierkorb auf dieser Plattform');
-    }
+        r'$ErrorActionPreference = "Stop"; Add-Type -AssemblyName Microsoft.VisualBasic; '
+            r'[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:JURO_TRASH_PATH, "OnlyErrorDialogs", "SendToRecycleBin")',
+      ]).mitUmgebung({trashPfadVariable: pfad});
+  }
+  throw UnsupportedError('Kein Papierkorb auf dieser Plattform');
+}
+
+extension on TrashBefehl {
+  TrashBefehl mitUmgebung(Map<String, String> u) => TrashBefehl(programm, argumente, u);
+}
+
+class SystemPapierkorb implements Papierkorb {
+  @override
+  Future<void> verschiebe(String pfad) async {
+    final b = trashBefehl(Platform.operatingSystem, pfad);
+    final r = await Process.run(b.programm, b.argumente, environment: b.umgebung, runInShell: false);
     if (r.exitCode != 0) throw FileSystemException('Papierkorb: ${'${r.stderr}'.trim()}', pfad);
   }
 }
