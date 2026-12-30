@@ -143,10 +143,11 @@ jobs:
     env:
       V: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with: { name: windows-unsigniert, path: dist }
+      # Erst auschecken, dann laden: Der Checkout räumt das Arbeitsverzeichnis.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { sparse-checkout: tool, sparse-checkout-cone-mode: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: windows-unsigniert, path: dist }
       - name: Signieren
         shell: pwsh
         env:
@@ -178,10 +179,11 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with: { name: windows-unsigniert, path: dist }
+      # Erst auschecken, dann laden: Der Checkout räumt das Arbeitsverzeichnis.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with: { sparse-checkout: tool, sparse-checkout-cone-mode: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { name: windows-unsigniert, path: dist }
       - name: Mit Wegwerf-Zertifikat signieren
         shell: pwsh
         run: |
