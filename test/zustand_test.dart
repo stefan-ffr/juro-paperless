@@ -53,6 +53,7 @@ void main() {
 
     s.d['paperless.api_token'] = 'tok';
     s.d['paperless.server'] = 'https://p.test';
+    s.d['paperless.issuer'] = 'https://s.test/o/x/';
     final z2 = bauen(s, profilAntwort);
     await z2.starten();
     expect(z2.phase, Phase.bereit);
@@ -61,7 +62,7 @@ void main() {
 
   test('Menüpunkte ohne Recht oder nach 403 fehlen', () async {
     SharedPreferences.setMockInitialValues({'konfiguration': '{"server":"https://p.test","issuer":"https://s.test/o/x/"}'});
-    final s = Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test';
+    final s = Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test'..d['paperless.issuer'] = 'https://s.test/o/x/';
     final z = bauen(s, profilAntwort);
     await z.starten();
     expect(z.darf('view', 'document'), isTrue);
@@ -73,7 +74,7 @@ void main() {
 
   test('Stammdaten und Profil verschwinden bei Abmelden und Konfigurationswechsel', () async {
     SharedPreferences.setMockInitialValues({'konfiguration': '{"server":"https://p.test","issuer":"https://s.test/o/x/"}'});
-    final s = Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test';
+    final s = Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test'..d['paperless.issuer'] = 'https://s.test/o/x/';
     final c = MockClient((r) async {
       if (r.url.path.endsWith('/tags/')) return http.Response(jsonEncode({'next': null, 'results': [{'id': 1, 'name': 'Bank'}]}), 200);
       if (r.url.path.contains('ui_settings')) return http.Response(jsonEncode({'user': {'id': 1, 'username': 'u'}, 'permissions': []}), 200);
@@ -88,6 +89,7 @@ void main() {
 
     s.d['paperless.api_token'] = 'tok';
     s.d['paperless.server'] = 'https://p.test';
+    s.d['paperless.issuer'] = 'https://s.test/o/x/';
     final z2 = bauen(s, c);
     await z2.starten();
     expect(z2.stammdaten.tags.keys, [1]);
@@ -98,7 +100,7 @@ void main() {
 
   test('Späte Stammdaten nach dem Abmelden werden verworfen', () async {
     SharedPreferences.setMockInitialValues({'konfiguration': '{"server":"https://p.test","issuer":"https://s.test/o/x/"}'});
-    final s = Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test';
+    final s = Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test'..d['paperless.issuer'] = 'https://s.test/o/x/';
     final tor = Completer<void>();
     final c = MockClient((r) async {
       if (r.url.path.contains('ui_settings')) return http.Response(jsonEncode({'user': {'id': 1, 'username': 'u'}, 'permissions': []}), 200);
@@ -117,7 +119,7 @@ void main() {
 
   test('Token abgelaufen und nicht erneuerbar: zurück zur Anmeldung mit Hinweis', () async {
     SharedPreferences.setMockInitialValues({'konfiguration': '{"server":"https://p.test","issuer":"https://s.test/o/x/"}'});
-    final s = Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test';
+    final s = Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test'..d['paperless.issuer'] = 'https://s.test/o/x/';
     final c = MockClient((r) async {
       if (r.url.path.contains('ui_settings') || r.url.path.endsWith('/tags/') || r.url.path.contains('correspondents') || r.url.path.contains('document_types')) {
         return http.Response(jsonEncode({'user': {'id': 1, 'username': 'u'}, 'permissions': [], 'next': null, 'results': []}), 200);
@@ -133,7 +135,7 @@ void main() {
     expect(s.d, isEmpty);
 
     // Bewusstes Abmelden zeigt keinen Fehler.
-    final z2 = bauen(Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test', c);
+    final z2 = bauen(Speicher()..d['paperless.api_token'] = 'tok'..d['paperless.server'] = 'https://p.test'..d['paperless.issuer'] = 'https://s.test/o/x/', c);
     await z2.starten();
     await z2.abmelden();
     expect(z2.fehler, isNull);
@@ -154,6 +156,7 @@ void main() {
     expect(z.startFehler, isNotEmpty);
     kaputt.d['paperless.api_token'] = 'tok';
     kaputt.d['paperless.server'] = 'https://p.test';
+    kaputt.d['paperless.issuer'] = 'https://s.test/o/x/';
     kk.kaputt = false;
     await z.starten();
     expect(z.phase, Phase.bereit);

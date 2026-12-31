@@ -132,6 +132,7 @@ void main() {
   test('wiederherstellen liest den Token aus dem Speicher', () async {
     speicher.d['paperless.api_token'] = 'alt';
     speicher.d['paperless.server'] = 'https://paperless.test';
+    speicher.d['paperless.issuer'] = konf.issuer;
     final a = Anmeldung(konf: konf, client: server(), speicher: speicher);
     expect(await a.wiederherstellen(), isTrue);
     expect(a.token, 'alt');
@@ -140,6 +141,7 @@ void main() {
   test('Serverwechsel verwirft die Anmeldung', () async {
     speicher.d['paperless.api_token'] = 'alt';
     speicher.d['paperless.server'] = 'https://paperless.test';
+    speicher.d['paperless.issuer'] = konf.issuer;
     final a = Anmeldung(konf: konf, client: server(), speicher: speicher);
     await a.wiederherstellen();
     await a.konfSetzen(konf.kopie(server: 'https://anders.test'));
@@ -190,6 +192,7 @@ void main() {
     final a = Anmeldung(konf: konf, client: langsam(tor), speicher: speicher, rueckweg: FalscherRueckweg());
     speicher.d['paperless.refresh_token'] = 'r0';
     speicher.d['paperless.server'] = konf.server;
+    speicher.d['paperless.issuer'] = konf.issuer;
     await a.wiederherstellen();
     final lauf = a.neuHolen();
     await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -252,6 +255,7 @@ void main() {
     final a = Anmeldung(konf: konf, client: altesToken(['schon-einmal']), speicher: speicher, rueckweg: _MerkRueckweg(urls));
     speicher.d['paperless.refresh_token'] = 'r0';
     speicher.d['paperless.server'] = konf.server;
+    speicher.d['paperless.issuer'] = konf.issuer;
     await a.wiederherstellen();
     expect(await a.neuHolen(), isNull);
     expect(a.angemeldet, isFalse);

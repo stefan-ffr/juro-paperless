@@ -55,7 +55,7 @@ class SicherSpeicher implements GeheimSpeicher {
   final Directory _ordner;
   final Duration limit;
 
-  static const _alle = ['paperless.api_token', 'paperless.refresh_token', 'paperless.server'];
+  static const _alle = ['paperless.api_token', 'paperless.refresh_token', 'paperless.server', 'paperless.issuer'];
   final Map<String, String> _mem = {};
   bool _nurSpeicher = false;
   bool _vorbereitet = false;
@@ -215,6 +215,7 @@ class Anmeldung extends ChangeNotifier {
   static const _kToken = 'paperless.api_token';
   static const _kRefresh = 'paperless.refresh_token';
   static const _kServer = 'paperless.server';
+  static const _kIssuer = 'paperless.issuer';
 
   ServerKonf _konf;
   final http.Client _client;
@@ -273,21 +274,38 @@ class Anmeldung extends ChangeNotifier {
     _konf = k;
     notifyListeners();
     if (!wechsel) return;
-    await _speicher.schreiben(_kToken, null);
-    await _speicher.schreiben(_kRefresh, null);
-    await _speicher.schreiben(_kServer, null);
-    if (altRefresh != null) await _widerrufen(altKonf, altRefresh);
+    // Widerruf VOR dem ersten await auf den Speicher starten und in jedem Fall
+    // abwarten: Scheitert das Löschen, geht er trotzdem an den alten Issuer.
+    final widerruf = altRefresh == null ? null : _widerrufen(altKonf, altRefresh);
+    try {
+      await _speicherLeeren();
+    } finally {
+      if (widerruf != null) await widerruf;
+    }
+  }
+
+  /// Alle gespeicherten Werte löschen, jedes Löschen einzeln abgesichert.
+  Future<void> _speicherLeeren() async {
+    for (final k in [_kToken, _kRefresh, _kServer, _kIssuer]) {
+      try {
+        await _speicher.schreiben(k, null);
+      } catch (e) {
+        Protokoll.fehler('Löschen im Speicher gescheitert', e);
+      }
+    }
   }
 
   Future<bool> wiederherstellen() async {
     final gen = _generation;
     // Ein Token gehört zu genau einem Server; nach einem Wechsel verfällt es.
     final server = await _speicher.lesen(_kServer);
+    final issuer = await _speicher.lesen(_kIssuer);
     final t = await _speicher.lesen(_kToken);
     final r = await _speicher.lesen(_kRefresh);
     if (gen != _generation) return false;
-    if (server != _konf.server) {
-      await abmelden();
+    // Token gehört zu Server UND Issuer; fehlt der Issuer (ältere Version), gilt es als abweichend.
+    if (server != _konf.server || issuer != _konf.issuer) {
+      await _speicherLeeren();
       return false;
     }
     _token = t;
@@ -353,10 +371,11 @@ class Anmeldung extends ChangeNotifier {
     if (widerruf != null && !widerrufAbwarten) unawaited(widerruf);
     _token = null;
     _refresh = null;
-    await _speicher.schreiben(_kToken, null);
-    await _speicher.schreiben(_kRefresh, null);
-    await _speicher.schreiben(_kServer, null);
-    if (widerruf != null && widerrufAbwarten) await widerruf;
+    try {
+      await _speicherLeeren();
+    } finally {
+      if (widerruf != null && widerrufAbwarten) await widerruf;
+    }
     notifyListeners();
   }
 
@@ -368,11 +387,11 @@ class Anmeldung extends ChangeNotifier {
     await _speicher.schreiben(_kRefresh, _refresh);
     _gueltig(gen);
     await _speicher.schreiben(_kServer, konf.server);
+    _gueltig(gen);
+    await _speicher.schreiben(_kIssuer, konf.issuer);
     // Hat sich währenddessen etwas geändert, räumt abmelden() auf.
     if (gen != _generation) {
-      await _speicher.schreiben(_kToken, null);
-      await _speicher.schreiben(_kRefresh, null);
-      await _speicher.schreiben(_kServer, null);
+      await _speicherLeeren();
       _gueltig(gen);
     }
   }
