@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:juro_paperless/anmeldung/anmeldung.dart';
 import 'package:juro_paperless/konfiguration/konfiguration.dart';
+import 'package:juro_paperless/protokoll.dart';
 
 class FakeBund implements Schluesselbund {
   final Map<String, String> d = {};
@@ -127,6 +129,53 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(posts.single, allOf(contains('https://s.test/application/o/revoke/'), contains('refresh-xyz-123456'), contains('client_id=paperless-app')));
     expect(sp.d, isEmpty);
+  });
+
+  test('Serverwechsel: Widerruf geht an den ALTEN Issuer, der neue Host sieht das alte Token nie', () async {
+    final anfragen = <(String, String)>[];
+    final c = MockClient((r) async {
+      anfragen.add((r.url.host, r.method == 'POST' ? r.body : ''));
+      if (r.method == 'POST') return http.Response('', 200);
+      return http.Response(jsonEncode({'revocation_endpoint': 'https://alt.test/application/o/revoke/'}), 200);
+    });
+    final sp = _Mem()..d['paperless.refresh_token'] = 'altes-refresh-123456'..d['paperless.api_token'] = 'altes-api-123456'..d['paperless.server'] = 'https://p.alt';
+    final a = Anmeldung(konf: const ServerKonf(server: 'https://p.alt', issuer: 'https://alt.test/application/o/paperless-app/'), client: c, speicher: sp);
+    await a.wiederherstellen();
+    await a.konfSetzen(const ServerKonf(server: 'https://p.neu', issuer: 'https://neu.test/application/o/paperless-app/'));
+    // Widerruf wurde abgewartet: schon jetzt angekommen.
+    expect(anfragen.where((x) => x.$1 == 'alt.test' && x.$2.contains('altes-refresh-123456')), hasLength(1));
+    expect(anfragen.where((x) => x.$1 == 'neu.test'), isEmpty, reason: 'der neue Host bekommt keine Anfrage mit dem alten Token');
+    expect(anfragen.any((x) => x.$2.contains('altes-')), isTrue);
+    expect(sp.d, isEmpty);
+    expect(a.konf.server, 'https://p.neu');
+    expect(a.token, isNull);
+  });
+
+  test('Konfigurationswechsel: Zustand wird vor dem ersten await umgestellt, laufendes Speichern landet nirgends', () async {
+    final c = MockClient((r) async => http.Response('', 200));
+    final sp = _Mem()..d['paperless.refresh_token'] = 'altes-refresh-123456'..d['paperless.api_token'] = 'alt-api-123456'..d['paperless.server'] = 'https://p.alt';
+    final a = Anmeldung(konf: const ServerKonf(server: 'https://p.alt', issuer: 'https://alt.test/o/x/'), client: c, speicher: sp);
+    await a.wiederherstellen();
+    final gen = a.sitzung;
+    expect(a.token, 'alt-api-123456');
+    final f = a.konfSetzen(const ServerKonf(server: 'https://p.neu', issuer: 'https://neu.test/o/x/'));
+    // Ohne await dazwischen: sofort neu.
+    expect(a.konf.server, 'https://p.neu');
+    expect(a.token, isNull);
+    expect(a.sitzung, isNot(gen));
+    // Eine parallele wiederherstellen() sieht ebenfalls nur den neuen Zustand und übernimmt kein altes Token.
+    expect(await a.wiederherstellen(), isFalse);
+    expect(a.token, isNull);
+    await f;
+    expect(sp.d, isEmpty);
+  });
+
+  test('Protokoll: Ausnahmen werden nur als Typ beschrieben, api_token wird bereinigt', () {
+    expect(Protokoll.beschreibe(const FormatException('Inhalt: {"api_token":"geheim123"}')), 'FormatException');
+    expect(Protokoll.beschreibe(StateError('Token abc')), 'StateError');
+    expect(Protokoll.beschreibe(PlatformException(code: '-34018', message: 'Inhalt')), 'PlatformException(-34018)');
+    expect(Protokoll.bereinigen('{"api_token":"geheim123456"} api_token=xyz987654'), isNot(contains('geheim123456')));
+    expect(Protokoll.bereinigen('api_token=xyz987654'), isNot(contains('xyz987654')));
   });
 }
 

@@ -93,7 +93,7 @@ class SicherSpeicher implements GeheimSpeicher {
           }
           Protokoll.info('Rückfalldatei in den Schlüsselbund übernommen');
         } catch (e) {
-          Protokoll.fehler('Rückfalldatei verworfen', e);
+          Protokoll.fehler('Rückfalldatei verworfen', e); // nur der Typ wird geloggt
         }
       }
     } catch (e) {
@@ -259,10 +259,24 @@ class Anmeldung extends ChangeNotifier {
   /// Server und wird verworfen.
   Future<void> konfSetzen(ServerKonf k) async {
     final wechsel = _konf.server.isNotEmpty && (k.server != _konf.server || k.issuer != _konf.issuer);
+    // Alles Zustandsbezogene synchron, vor dem ersten await: Laufende anmelden()/
+    // wiederherstellen() sehen sofort die neue Generation und legen nichts
+    // beim falschen Server ab. Das alte Token und seine Konfiguration werden
+    // gemerkt, damit der Widerruf an den ALTEN Issuer geht.
+    final altKonf = _konf;
+    final altRefresh = wechsel ? _refresh : null;
     _generation++;
+    if (wechsel) {
+      _token = null;
+      _refresh = null;
+    }
     _konf = k;
-    if (wechsel) await abmelden();
     notifyListeners();
+    if (!wechsel) return;
+    await _speicher.schreiben(_kToken, null);
+    await _speicher.schreiben(_kRefresh, null);
+    await _speicher.schreiben(_kServer, null);
+    if (altRefresh != null) await _widerrufen(altKonf, altRefresh);
   }
 
   Future<bool> wiederherstellen() async {
@@ -331,16 +345,18 @@ class Anmeldung extends ChangeNotifier {
     }
   }
 
-  Future<void> abmelden() async {
+  Future<void> abmelden({bool widerrufAbwarten = false}) async {
     _generation++;
     final altesRefresh = _refresh;
     final altKonf = _konf;
-    if (altesRefresh != null) unawaited(_widerrufen(altKonf, altesRefresh));
+    final widerruf = altesRefresh == null ? null : _widerrufen(altKonf, altesRefresh);
+    if (widerruf != null && !widerrufAbwarten) unawaited(widerruf);
     _token = null;
     _refresh = null;
     await _speicher.schreiben(_kToken, null);
     await _speicher.schreiben(_kRefresh, null);
     await _speicher.schreiben(_kServer, null);
+    if (widerruf != null && widerrufAbwarten) await widerruf;
     notifyListeners();
   }
 

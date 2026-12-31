@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 /// Logdatei der App, ohne Tokens. Fehler beim Schreiben werden verschluckt:
 /// Das Protokoll darf die App nie stören.
@@ -24,7 +26,7 @@ class Protokoll {
   static String bereinigen(String text) => text
       .replaceAll(RegExp(r'eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*'), '«JWT»')
       .replaceAllMapped(RegExp(r'(Token|Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}', caseSensitive: false), (m) => '${m[1]} «geheim»')
-      .replaceAllMapped(RegExp(r'((?:access|refresh|id)_token|code|code_verifier|password|passwort|secret)(["\x27]?\s*[:=]\s*["\x27]?)[^\s"\x27&,}]+', caseSensitive: false), (m) => '${m[1]}${m[2]}«geheim»');
+      .replaceAllMapped(RegExp(r'((?:access|refresh|id|api)_token|code|code_verifier|password|passwort|secret)(["\x27]?\s*[:=]\s*["\x27]?)[^\s"\x27&,}]+', caseSensitive: false), (m) => '${m[1]}${m[2]}«geheim»');
 
   static void schreiben(String stufe, String text) {
     final zeile = '${DateTime.now().toIso8601String()} $stufe ${bereinigen(text)}';
@@ -45,7 +47,18 @@ class Protokoll {
   }
 
   static void info(String text) => schreiben('INFO', text);
-  static void fehler(String text, [Object? e, StackTrace? st]) => schreiben('FEHLER', e == null ? text : '$text: $e${st == null ? '' : '\n$st'}');
+  /// Ausnahmen können Inhalt tragen (Antworttexte, JSON-Ausschnitte, Tokens):
+  /// geloggt wird nur der Typ, bei bekannten Arten Fehlercode oder Zeitlimit.
+  @visibleForTesting
+  static String beschreibe(Object e) => switch (e) {
+        PlatformException(:final code) => 'PlatformException($code)',
+        FileSystemException(:final osError) => 'FileSystemException(${osError?.errorCode ?? '-'})',
+        SocketException(:final osError) => 'SocketException(${osError?.errorCode ?? '-'})',
+        TimeoutException(:final duration) => 'TimeoutException(${duration?.inSeconds ?? '-'} s)',
+        _ => '${e.runtimeType}',
+      };
+
+  static void fehler(String text, [Object? e, StackTrace? st]) => schreiben('FEHLER', e == null ? text : '$text: ${beschreibe(e)}${st == null ? '' : '\n$st'}');
 
   /// Ordner mit dem Log im Dateimanager öffnen.
   static Future<void> oeffnen() async {

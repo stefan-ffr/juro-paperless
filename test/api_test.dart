@@ -36,7 +36,7 @@ class TestAnmeldung extends Anmeldung {
   }
 
   @override
-  Future<void> abmelden() async {
+  Future<void> abmelden({bool widerrufAbwarten = false}) async {
     abgemeldet++;
     t = null;
   }
