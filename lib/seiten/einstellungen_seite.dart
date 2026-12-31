@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../protokoll.dart';
 import '../thema.dart';
 import '../zustand.dart';
 import 'einrichten_seite.dart';
@@ -17,6 +18,7 @@ class EinstellungenSeite extends StatelessWidget {
       children: [
         Text('Einstellungen', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 16),
+        if (zustand.speicherWarnung != null) Card(child: ListTile(leading: const Icon(Icons.warning_amber_outlined), title: Text(zustand.speicherWarnung!))),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -51,6 +53,14 @@ class EinstellungenSeite extends StatelessWidget {
                 }
               },
             ),
+          ),
+        ),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.article_outlined),
+            title: const Text('Log öffnen'),
+            subtitle: Text(Protokoll.pfad),
+            onTap: Protokoll.oeffnen,
           ),
         ),
         Card(

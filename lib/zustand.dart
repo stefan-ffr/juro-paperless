@@ -8,8 +8,9 @@ import 'api/api.dart';
 import 'desktop/desktop_dienst.dart';
 import 'sync/ordner_sync.dart';
 import 'konfiguration/konfiguration.dart';
+import 'protokoll.dart';
 
-enum Phase { laden, einrichten, anmelden, bereit }
+enum Phase { laden, einrichten, anmelden, bereit, startfehler }
 
 /// Gesamtzustand der App: Konfiguration, Anmeldung, angemeldete Person.
 class AppZustand extends ChangeNotifier {
@@ -97,16 +98,38 @@ class AppZustand extends ChangeNotifier {
     _syncGeaendert();
   }
 
+  /// Hinweis, wenn der Schlüsselbund nicht nutzbar ist.
+  String? get speicherWarnung => anmeldung.speicherWarnung;
+
+  /// Text des Startfehlers (Phase [Phase.startfehler]).
+  String? startFehler;
+
+  /// Jeder Startschritt hat ein Zeitlimit; bei Fehlern erscheint ein Fehlerbildschirm
+  /// mit «Erneut versuchen» statt eines endlosen Spinners.
   Future<void> starten() async {
-    final (k, bestaetigt) = await _konfSpeicher.laden();
+    phase = Phase.laden;
+    startFehler = null;
+    notifyListeners();
+    try {
+      await _starten();
+    } catch (e) {
+      Protokoll.fehler('Start fehlgeschlagen', e);
+      startFehler = e is TimeoutException ? 'Der Start hat zu lange gedauert (${e.message ?? 'Zeitlimit'}).' : fehlerText(e);
+      phase = Phase.startfehler;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _starten() async {
+    final (k, bestaetigt) = await Protokoll.schritt('Konfiguration laden', _konfSpeicher.laden, limit: const Duration(seconds: 10));
     konf = k;
-    await anmeldung.konfSetzen(k);
+    await Protokoll.schritt('Konfiguration setzen', () => anmeldung.konfSetzen(k), limit: const Duration(seconds: 15));
     if (!bestaetigt || !k.vollstaendig) {
       phase = Phase.einrichten;
       notifyListeners();
       return;
     }
-    if (await anmeldung.wiederherstellen()) {
+    if (await Protokoll.schritt('Anmeldung wiederherstellen (Schlüsselspeicher)', anmeldung.wiederherstellen, limit: const Duration(seconds: 15))) {
       await _profilLaden();
     } else {
       phase = Phase.anmelden;
@@ -117,7 +140,7 @@ class AppZustand extends ChangeNotifier {
   Future<void> _profilLaden() async {
     final sitzung = anmeldung.sitzung;
     try {
-      final p = await api.profil();
+      final p = await Protokoll.schritt('Profil laden', api.profil, limit: const Duration(seconds: 20));
       if (sitzung != anmeldung.sitzung) return;
       profil = p;
       fehler = null;

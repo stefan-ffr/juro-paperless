@@ -1,0 +1,139 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:juro_paperless/anmeldung/anmeldung.dart';
+import 'package:juro_paperless/konfiguration/konfiguration.dart';
+
+class FakeBund implements Schluesselbund {
+  final Map<String, String> d = {};
+  bool haengt = false;
+  bool loeschenKaputt = false;
+  final List<String> geloescht = [];
+  @override
+  Future<String?> lesen(String k) => haengt ? Completer<String?>().future : Future.value(d[k]);
+  @override
+  Future<void> schreiben(String k, String w) => haengt ? Completer<void>().future : Future(() => d[k] = w);
+  @override
+  Future<void> loeschen(String k) {
+    if (haengt) return Completer<void>().future;
+    if (loeschenKaputt) return Future.error(StateError('Löschen scheitert'));
+    geloescht.add(k);
+    d.remove(k);
+    return Future.value();
+  }
+}
+
+void main() {
+  late Directory ordner;
+  late FakeBund bund;
+  setUp(() {
+    ordner = Directory.systemTemp.createTempSync('speicher');
+    bund = FakeBund();
+  });
+  tearDown(() => ordner.deleteSync(recursive: true));
+
+  SicherSpeicher neu() => SicherSpeicher(bund: bund, ordner: ordner, macos: true, limit: const Duration(milliseconds: 200));
+
+  test('Normalfall: Schlüsselbund, keine Dateien auf der Platte', () async {
+    final s = neu();
+    await s.schreiben('paperless.api_token', 'tok');
+    expect(await s.lesen('paperless.api_token'), 'tok');
+    expect(bund.d['paperless.api_token'], 'tok');
+    expect(ordner.listSync(), isEmpty);
+    expect(s.warnung, isNull);
+  });
+
+  test('Hängender Schlüsselbund: nur Arbeitsspeicher, nie eine Datei, Hinweis gesetzt', () async {
+    bund.haengt = true;
+    final s = neu();
+    await s.schreiben('paperless.api_token', 'geheim');
+    expect(await s.lesen('paperless.api_token'), 'geheim');
+    expect(s.warnung, isNotNull);
+    expect(ordner.listSync(), isEmpty, reason: 'kein Klartext auf der Platte');
+    // Neustart: nichts da.
+    expect(await neu().lesen('paperless.api_token'), isNull);
+  });
+
+  test('Alte Rückfalldatei: Inhalt in den Schlüsselbund, Datei gelöscht', () async {
+    File('${ordner.path}/geheim.json').writeAsStringSync(jsonEncode({'paperless.api_token': 'alt', 'paperless.server': 'https://p.test', 'fremd': 'x'}));
+    final s = neu();
+    expect(await s.lesen('paperless.api_token'), 'alt');
+    expect(bund.d.keys, containsAll(['paperless.api_token', 'paperless.server']));
+    expect(bund.d.containsKey('fremd'), isFalse);
+    expect(File('${ordner.path}/geheim.json').existsSync(), isFalse);
+  });
+
+  test('Alte Rückfalldatei bei defektem Schlüsselbund: verworfen und gelöscht', () async {
+    File('${ordner.path}/geheim.json').writeAsStringSync(jsonEncode({'paperless.api_token': 'alt'}));
+    bund.haengt = true;
+    final s = neu();
+    expect(await s.lesen('paperless.api_token'), isNull);
+    expect(File('${ordner.path}/geheim.json').existsSync(), isFalse);
+  });
+
+  test('Abmelden: Löschen scheitert, Sperrmarke verhindert Lesen, nächster Start wiederholt das Löschen', () async {
+    bund.d['paperless.api_token'] = 'alt';
+    bund.loeschenKaputt = true;
+    final s = neu();
+    await s.schreiben('paperless.api_token', null);
+    expect(File('${ordner.path}/abgemeldet').existsSync(), isTrue);
+    expect(bund.d['paperless.api_token'], 'alt');
+    expect(await s.lesen('paperless.api_token'), isNull, reason: 'alte Werte werden ignoriert');
+    expect(await neu().lesen('paperless.api_token'), isNull, reason: 'auch nach Neustart, solange Löschen scheitert');
+    bund.loeschenKaputt = false;
+    final s3 = neu();
+    expect(await s3.lesen('paperless.api_token'), isNull);
+    expect(bund.d, isEmpty, reason: 'beim Start erneut gelöscht');
+    expect(File('${ordner.path}/abgemeldet').existsSync(), isFalse);
+  });
+
+  test('Neue Anmeldung bei Sperrmarke: erst alles löschen, dann schreiben; Marke fällt weg', () async {
+    bund.d['paperless.refresh_token'] = 'uralt';
+    File('${ordner.path}/abgemeldet').writeAsStringSync('x');
+    bund.loeschenKaputt = true;
+    final s = neu();
+    await s.schreiben('paperless.api_token', 'neu');
+    expect(bund.d['paperless.api_token'], isNull, reason: 'Löschen scheiterte: Wert nur im Speicher');
+    expect(await s.lesen('paperless.api_token'), 'neu');
+  });
+
+  test('Abmelden räumt beide: Schlüsselbund und alte Datei', () async {
+    final s = neu();
+    await s.schreiben('paperless.api_token', 'tok');
+    File('${ordner.path}/geheim.json').writeAsStringSync('{}');
+    final s2 = neu();
+    await s2.schreiben('paperless.api_token', null);
+    expect(bund.d, isEmpty);
+    expect(File('${ordner.path}/geheim.json').existsSync(), isFalse);
+  });
+
+  test('Anmeldung.abmelden widerruft den Refresh-Token (revocation_endpoint)', () async {
+    final posts = <String>[];
+    final c = MockClient((r) async {
+      if (r.method == 'POST') {
+        posts.add('${r.url} ${r.body}');
+        return http.Response('', 200);
+      }
+      return http.Response(jsonEncode({'revocation_endpoint': 'https://s.test/application/o/revoke/'}), 200);
+    });
+    final sp = _Mem()..d['paperless.refresh_token'] = 'refresh-xyz-123456'..d['paperless.api_token'] = 't'..d['paperless.server'] = 'https://p.test';
+    final a = Anmeldung(konf: const ServerKonf(server: 'https://p.test', issuer: 'https://s.test/application/o/paperless-app/'), client: c, speicher: sp);
+    await a.wiederherstellen();
+    await a.abmelden();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(posts.single, allOf(contains('https://s.test/application/o/revoke/'), contains('refresh-xyz-123456'), contains('client_id=paperless-app')));
+    expect(sp.d, isEmpty);
+  });
+}
+
+class _Mem implements GeheimSpeicher {
+  final Map<String, String> d = {};
+  @override
+  Future<String?> lesen(String k) async => d[k];
+  @override
+  Future<void> schreiben(String k, String? w) async => w == null ? d.remove(k) : d[k] = w;
+}

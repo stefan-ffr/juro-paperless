@@ -81,13 +81,15 @@ class _GeruestState extends State<Geruest> {
         children: [
           Container(
             height: 48,
-            color: PaperlessFarben.gruen,
+            color: PaperlessFarben.kopf,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(
               children: [
-                const Icon(Icons.description_outlined, color: Colors.white, size: 22),
+                Image.asset('assets/app_icon.png', width: 26, height: 26, filterQuality: FilterQuality.medium),
                 const SizedBox(width: 10),
-                const Text('Juro Paperless', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 16)),
+                const Text('JURO', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 16, letterSpacing: 0.5)),
+                const SizedBox(width: 10),
+                const Text('Paperless', style: TextStyle(color: Color(0xD9FFFFFF), fontSize: 15)),
                 const Spacer(),
                 Text(z.profil?.name ?? '', style: const TextStyle(color: Colors.white)),
               ],
@@ -106,7 +108,7 @@ class _GeruestState extends State<Geruest> {
                         ListTile(
                           dense: true,
                           selected: e.id == aktiv.id,
-                          selectedTileColor: Colors.white12,
+                          selectedTileColor: PaperlessFarben.akzent.withValues(alpha: 0.35),
                           iconColor: PaperlessFarben.seitenleisteText,
                           selectedColor: Colors.white,
                           textColor: PaperlessFarben.seitenleisteText,

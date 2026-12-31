@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'seiten/anmelden_seite.dart';
 import 'seiten/einrichten_seite.dart';
 import 'seiten/geruest.dart';
+import 'seiten/start_seite.dart';
 import 'thema.dart';
 import 'zustand.dart';
 
@@ -23,7 +24,8 @@ class JuroPaperlessApp extends StatelessWidget {
         home: ListenableBuilder(
           listenable: zustand,
           builder: (context, _) => switch (zustand.phase) {
-            Phase.laden => const Scaffold(body: Center(child: CircularProgressIndicator())),
+            Phase.laden => const LadenSeite(),
+            Phase.startfehler => StartFehlerSeite(zustand: zustand),
             Phase.einrichten => EinrichtenSeite(zustand: zustand),
             Phase.anmelden => AnmeldenSeite(zustand: zustand),
             // Neue Sitzung = neues Gerüst: Listen, Filter und Uploads des alten Kontos fallen weg.

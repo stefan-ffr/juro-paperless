@@ -4,28 +4,30 @@ import 'package:material_ui/material_ui.dart';
 
 bool get istDesktop => Platform.isWindows || Platform.isLinux || Platform.isMacOS;
 
-/// Look & Feel der Paperless-ngx-Weboberfläche: grüne Kopfzeile, dunkle
-/// Seitenleiste, helle Flächen, Karten mit feiner Linie.
+/// Juro-Design (wie Juro Home, juro-scan und juroct.net): Kopfleiste in
+/// Juro-Primär #1a3a5c, Akzent Juro-Blau #1F6FEB, Slate-Flächen. Die Struktur
+/// von Paperless (Seitenleiste, Listen, Karten) bleibt.
 class PaperlessFarben {
-  static const gruen = Color(0xFF17541F);
-  static const gruenHell = Color(0xFF6AB04A);
-  static const seitenleiste = Color(0xFF1F2A24);
-  static const seitenleisteText = Color(0xFFE4E9E6);
-  static const hell = (bg: Color(0xFFF4F6F5), karte: Colors.white, linie: Color(0xFFDDE3DF), text: Color(0xFF1B1F1D), leise: Color(0xFF5E6A64));
-  static const dunkel = (bg: Color(0xFF181C1A), karte: Color(0xFF232826), linie: Color(0xFF38403C), text: Color(0xFFE4E9E6), leise: Color(0xFF98A39D));
+  static const kopf = Color(0xFF1A3A5C);
+  static const akzent = Color(0xFF1F6FEB);
+  static const akzentHell = Color(0xFF5B9BFF);
+  static const seitenleiste = Color(0xFF0F172A);
+  static const seitenleisteText = Color(0xFFE2E8F0);
+  static const hell = (bg: Color(0xFFF8FAFC), karte: Colors.white, linie: Color(0xFFE2E8F0), text: Color(0xFF0F172A), leise: Color(0xFF64748B));
+  static const dunkel = (bg: Color(0xFF0F172A), karte: Color(0xFF1E293B), linie: Color(0xFF334155), text: Color(0xFFE2E8F0), leise: Color(0xFF94A3B8));
 }
 
 ThemeData paperlessThema(Brightness h) {
   final f = h == Brightness.dark ? PaperlessFarben.dunkel : PaperlessFarben.hell;
-  final cs = ColorScheme.fromSeed(seedColor: PaperlessFarben.gruen, brightness: h).copyWith(
-    primary: h == Brightness.dark ? PaperlessFarben.gruenHell : PaperlessFarben.gruen,
+  final cs = ColorScheme.fromSeed(seedColor: PaperlessFarben.akzent, brightness: h).copyWith(
+    primary: h == Brightness.dark ? PaperlessFarben.akzentHell : PaperlessFarben.akzent,
     onPrimary: h == Brightness.dark ? Colors.black : Colors.white,
     surface: f.bg,
     surfaceContainerLow: f.karte,
     onSurface: f.text,
     onSurfaceVariant: f.leise,
     outlineVariant: f.linie,
-    error: const Color(0xFFB3261E),
+    error: const Color(0xFFB91C1C),
   );
   final rund = RoundedRectangleBorder(borderRadius: BorderRadius.circular(6));
   return ThemeData(

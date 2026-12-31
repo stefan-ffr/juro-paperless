@@ -2,7 +2,7 @@ name: juro_paperless
 description: "Juro Paperless – Desktop-Client für Paperless-ngx mit Ordner-Synchronisation."
 publish_to: 'none'
 
-version: 0.1.0+1
+version: 0.1.2+1
 
 environment:
   sdk: ^3.14.3
@@ -32,6 +32,8 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  integration_test:
+    sdk: flutter
   fake_async: ^1.3.3
   shared_preferences_platform_interface: ^2.4.2
   msix: ^3.18.0
@@ -43,6 +45,7 @@ flutter:
     - assets/tray.png
     - assets/tray.ico
     - assets/tray_mac.png
+    - assets/app_icon.png
     - assets/konfiguration.json
 
 # Symbole: dart run flutter_launcher_icons
