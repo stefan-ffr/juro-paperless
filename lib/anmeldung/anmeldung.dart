@@ -55,7 +55,7 @@ class SicherSpeicher implements GeheimSpeicher {
   final Directory _ordner;
   final Duration limit;
 
-  static const _alle = ['paperless.api_token', 'paperless.refresh_token', 'paperless.server'];
+  static const _alle = ['paperless.api_token', 'paperless.refresh_token', 'paperless.server', 'paperless.issuer'];
   final Map<String, String> _mem = {};
   bool _nurSpeicher = false;
   bool _vorbereitet = false;
@@ -215,6 +215,7 @@ class Anmeldung extends ChangeNotifier {
   static const _kToken = 'paperless.api_token';
   static const _kRefresh = 'paperless.refresh_token';
   static const _kServer = 'paperless.server';
+  static const _kIssuer = 'paperless.issuer';
 
   ServerKonf _konf;
   final http.Client _client;
@@ -273,21 +274,51 @@ class Anmeldung extends ChangeNotifier {
     _konf = k;
     notifyListeners();
     if (!wechsel) return;
-    await _speicher.schreiben(_kToken, null);
-    await _speicher.schreiben(_kRefresh, null);
-    await _speicher.schreiben(_kServer, null);
-    if (altRefresh != null) await _widerrufen(altKonf, altRefresh);
+    // Widerruf VOR dem ersten await auf den Speicher starten und in jedem Fall
+    // abwarten: Scheitert das Löschen, geht er trotzdem an den alten Issuer.
+    final widerruf = altRefresh == null ? null : _widerrufen(altKonf, altRefresh);
+    try {
+      await _speicherLeeren();
+    } on AnmeldungFehler {
+      // Alte Werte gehören zum alten Server/Issuer und werden bei Abweichung nie verwendet.
+    } finally {
+      if (widerruf != null) await widerruf;
+    }
+  }
+
+  /// Alle gespeicherten Werte löschen, jedes Löschen einzeln abgesichert. Der
+  /// erste Fehler wird gemerkt und nach der Schleife geworfen: Es darf nicht
+  /// nach Erfolg aussehen, wenn etwas im Speicher zurückbleibt.
+  Future<void> _speicherLeeren() async {
+    Object? erster;
+    for (final k in [_kToken, _kRefresh, _kServer, _kIssuer]) {
+      try {
+        await _speicher.schreiben(k, null);
+      } catch (e) {
+        Protokoll.fehler('Löschen im Speicher gescheitert', e);
+        erster ??= e;
+      }
+    }
+    if (erster != null) {
+      throw const AnmeldungFehler('Abmeldung unvollständig: Gespeicherte Anmeldedaten konnten nicht gelöscht werden.', code: 'abmeldung_unvollstaendig');
+    }
   }
 
   Future<bool> wiederherstellen() async {
     final gen = _generation;
     // Ein Token gehört zu genau einem Server; nach einem Wechsel verfällt es.
     final server = await _speicher.lesen(_kServer);
+    final issuer = await _speicher.lesen(_kIssuer);
     final t = await _speicher.lesen(_kToken);
     final r = await _speicher.lesen(_kRefresh);
     if (gen != _generation) return false;
-    if (server != _konf.server) {
-      await abmelden();
+    // Token gehört zu Server UND Issuer; fehlt der Issuer (ältere Version), gilt es als abweichend.
+    if (server != _konf.server || issuer != _konf.issuer) {
+      try {
+        await _speicherLeeren();
+      } on AnmeldungFehler {
+        // Werte bleiben unbenutzt; das Löschen wird beim nächsten Start wiederholt.
+      }
       return false;
     }
     _token = t;
@@ -353,11 +384,23 @@ class Anmeldung extends ChangeNotifier {
     if (widerruf != null && !widerrufAbwarten) unawaited(widerruf);
     _token = null;
     _refresh = null;
-    await _speicher.schreiben(_kToken, null);
-    await _speicher.schreiben(_kRefresh, null);
-    await _speicher.schreiben(_kServer, null);
-    if (widerruf != null && widerrufAbwarten) await widerruf;
-    notifyListeners();
+    try {
+      await _speicherLeeren();
+    } finally {
+      if (widerruf != null && widerrufAbwarten) await widerruf;
+      notifyListeners();
+    }
+  }
+
+  /// Abmelden aus internen Pfaden (401, ungültiges Refresh-Token): Ein
+  /// unvollständiges Löschen im Speicher ändert nichts am Ergebnis «nicht
+  /// angemeldet»; es steht im Protokoll.
+  Future<void> abmeldenAusFehler() async {
+    try {
+      await abmelden();
+    } on AnmeldungFehler catch (e) {
+      if (e.code != 'abmeldung_unvollstaendig') rethrow;
+    }
   }
 
   /// Token, Refresh-Token und Server ablegen, solange die Generation stimmt.
@@ -368,11 +411,15 @@ class Anmeldung extends ChangeNotifier {
     await _speicher.schreiben(_kRefresh, _refresh);
     _gueltig(gen);
     await _speicher.schreiben(_kServer, konf.server);
+    _gueltig(gen);
+    await _speicher.schreiben(_kIssuer, konf.issuer);
     // Hat sich währenddessen etwas geändert, räumt abmelden() auf.
     if (gen != _generation) {
-      await _speicher.schreiben(_kToken, null);
-      await _speicher.schreiben(_kRefresh, null);
-      await _speicher.schreiben(_kServer, null);
+      try {
+        await _speicherLeeren();
+      } on AnmeldungFehler {
+        // abmelden() meldet den Fehler selbst
+      }
       _gueltig(gen);
     }
   }
@@ -386,7 +433,7 @@ class Anmeldung extends ChangeNotifier {
     final konf = _konf;
     final r = _refresh;
     if (r == null) {
-      await abmelden();
+      await abmeldenAusFehler();
       return null;
     }
     final oidc = await _oidc(konf);
@@ -394,14 +441,14 @@ class Anmeldung extends ChangeNotifier {
     final antwort = await _client.post(oidc.token, body: {'grant_type': 'refresh_token', 'refresh_token': r, 'client_id': konf.clientId}).timeout(const Duration(seconds: 20));
     _gueltig(gen);
     if (antwort.statusCode == 400 || antwort.statusCode == 401) {
-      await abmelden();
+      await abmeldenAusFehler();
       return null;
     }
     if (antwort.statusCode != 200) throw AnmeldungFehler('Token-Erneuerung: HTTP ${antwort.statusCode}');
     final j = jsonDecode(antwort.body) as Map<String, dynamic>;
     final idToken = j['id_token'] as String?;
     if (idToken == null) {
-      await abmelden();
+      await abmeldenAusFehler();
       return null;
     }
     final ({String token}) access;
@@ -410,8 +457,8 @@ class Anmeldung extends ChangeNotifier {
     } on AnmeldungFehler catch (e) {
       if (e.tokenUnbrauchbar) {
         // Passwort geändert o. Ä.: sichtbar neu anmelden, mit erzwungener Eingabe.
-        await abmelden();
         _erzwingeLogin = true;
+        await abmeldenAusFehler();
         return null;
       }
       rethrow;

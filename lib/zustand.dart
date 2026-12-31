@@ -216,12 +216,16 @@ class AppZustand extends ChangeNotifier {
 
   Future<void> abmelden() async {
     _still = true;
+    String? unvollstaendig;
     try {
       await anmeldung.abmelden();
+    } on AnmeldungFehler catch (e) {
+      // Zustand im Speicher ist bereits weg; nur das Löschen auf der Platte/im Schlüsselbund ging schief.
+      unvollstaendig = e.meldung;
     } finally {
       _still = false;
     }
-    fehler = null;
+    fehler = unvollstaendig;
     _kontoVergessen();
     phase = Phase.anmelden;
     notifyListeners();

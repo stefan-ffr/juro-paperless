@@ -71,7 +71,7 @@ class PaperlessApi {
     }
     if (r.statusCode == 401) {
       await r.stream.drain<void>();
-      await anmeldung.abmelden();
+      await anmeldung.abmeldenAusFehler();
       throw const NichtAngemeldet();
     }
     return r;
