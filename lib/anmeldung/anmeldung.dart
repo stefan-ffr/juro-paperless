@@ -388,8 +388,19 @@ class Anmeldung extends ChangeNotifier {
       await _speicherLeeren();
     } finally {
       if (widerruf != null && widerrufAbwarten) await widerruf;
+      notifyListeners();
     }
-    notifyListeners();
+  }
+
+  /// Abmelden aus internen Pfaden (401, ungültiges Refresh-Token): Ein
+  /// unvollständiges Löschen im Speicher ändert nichts am Ergebnis «nicht
+  /// angemeldet»; es steht im Protokoll.
+  Future<void> abmeldenAusFehler() async {
+    try {
+      await abmelden();
+    } on AnmeldungFehler catch (e) {
+      if (e.code != 'abmeldung_unvollstaendig') rethrow;
+    }
   }
 
   /// Token, Refresh-Token und Server ablegen, solange die Generation stimmt.
@@ -422,7 +433,7 @@ class Anmeldung extends ChangeNotifier {
     final konf = _konf;
     final r = _refresh;
     if (r == null) {
-      await abmelden();
+      await abmeldenAusFehler();
       return null;
     }
     final oidc = await _oidc(konf);
@@ -430,14 +441,14 @@ class Anmeldung extends ChangeNotifier {
     final antwort = await _client.post(oidc.token, body: {'grant_type': 'refresh_token', 'refresh_token': r, 'client_id': konf.clientId}).timeout(const Duration(seconds: 20));
     _gueltig(gen);
     if (antwort.statusCode == 400 || antwort.statusCode == 401) {
-      await abmelden();
+      await abmeldenAusFehler();
       return null;
     }
     if (antwort.statusCode != 200) throw AnmeldungFehler('Token-Erneuerung: HTTP ${antwort.statusCode}');
     final j = jsonDecode(antwort.body) as Map<String, dynamic>;
     final idToken = j['id_token'] as String?;
     if (idToken == null) {
-      await abmelden();
+      await abmeldenAusFehler();
       return null;
     }
     final ({String token}) access;
@@ -446,8 +457,8 @@ class Anmeldung extends ChangeNotifier {
     } on AnmeldungFehler catch (e) {
       if (e.tokenUnbrauchbar) {
         // Passwort geändert o. Ä.: sichtbar neu anmelden, mit erzwungener Eingabe.
-        await abmelden();
         _erzwingeLogin = true;
+        await abmeldenAusFehler();
         return null;
       }
       rethrow;

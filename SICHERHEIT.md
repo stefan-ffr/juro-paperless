@@ -46,3 +46,8 @@ Nicht abgedeckt (Restrisiko):
   (`SicherSpeicher`). Auf Windows und Linux fehlt sie: Ein Schlüsselbund-Löschfehler bleibt dort bis zur nächsten Abmeldung
   bestehen, die gespeicherten Werte gehören aber weiterhin zu Server und Issuer und werden bei Abweichung verworfen. Der
   Aufwand für eine plattformübergreifende Marke steht nicht im Verhältnis zum Risiko.
+- Kann unter macOS die Sperrmarke selbst nicht geschrieben werden (Platte voll, Rechte), steht das nur im Protokoll. Dann
+  können alte Schlüsselbund-Werte nach einem fehlgeschlagenen Löschen beim nächsten Start wieder gelesen werden; sie gehören
+  weiter zu Server und Issuer und werden bei Abweichung verworfen. Nicht weiter abgesichert, siehe oben.
+- Interne Abmeldungen (401, ungültiges Refresh-Token) ändern nichts am Ergebnis «nicht angemeldet», auch wenn das Löschen im
+  Speicher scheitert; der Fehler steht im Protokoll, bei der Abmeldung durch den Nutzer zeigt die App «Abmeldung unvollständig».

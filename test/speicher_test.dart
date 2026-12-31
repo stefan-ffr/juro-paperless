@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:juro_paperless/anmeldung/anmeldung.dart';
+import 'package:juro_paperless/api/api.dart';
 import 'package:juro_paperless/konfiguration/konfiguration.dart';
 import 'package:juro_paperless/protokoll.dart';
 
@@ -196,6 +197,25 @@ void main() {
     await expectLater(a.abmelden(), throwsA(isA<AnmeldungFehler>().having((e) => e.meldung, 'meldung', contains('Abmeldung unvollständig'))));
     expect(a.token, isNull);
     expect(sp.versucht, containsAll(['paperless.api_token', 'paperless.refresh_token', 'paperless.server', 'paperless.issuer']));
+  });
+
+  test('401 und Erneuerung scheitern, Löschen im Speicher scheitert auch: trotzdem NichtAngemeldet, Listener benachrichtigt, kein Fehler nach oben', () async {
+    final c = MockClient((r) async {
+      if (r.url.host == 'p.test') return http.Response('{}', 401);
+      if (r.method == 'POST') return http.Response('{"error":"invalid_grant"}', 400);
+      return http.Response(jsonEncode({'authorization_endpoint': 'https://s.test/authorize', 'token_endpoint': 'https://s.test/token'}), 200);
+    });
+    final sp = _Kaputt()..d['paperless.refresh_token'] = 'r-123456789'..d['paperless.api_token'] = 't-123456789'..d['paperless.server'] = 'https://p.test'..d['paperless.issuer'] = 'https://s.test/application/o/paperless-app/';
+    final a = Anmeldung(konf: const ServerKonf(server: 'https://p.test', issuer: 'https://s.test/application/o/paperless-app/'), client: c, speicher: sp);
+    await a.wiederherstellen();
+    sp.kaputt = true;
+    var benachrichtigt = 0;
+    a.addListener(() => benachrichtigt++);
+    final api = PaperlessApi(anmeldung: a, client: c);
+    await expectLater(api.get('documents/'), throwsA(isA<NichtAngemeldet>()));
+    expect(a.token, isNull);
+    expect(benachrichtigt, greaterThan(0));
+    expect(sp.versucht, contains('paperless.api_token'));
   });
 
   test('Token gehört zu Server UND Issuer: anderer oder fehlender Issuer verwirft es', () async {
