@@ -21,7 +21,7 @@ class AnmeldenSeite extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Icon(Icons.description_outlined, size: 48, color: cs.primary),
+                  Center(child: Image.asset('assets/app_icon.png', width: 72, height: 72, filterQuality: FilterQuality.medium)),
                   const SizedBox(height: 12),
                   Text('Juro Paperless', textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineSmall),
                   const SizedBox(height: 6),

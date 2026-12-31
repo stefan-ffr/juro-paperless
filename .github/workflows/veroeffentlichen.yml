@@ -213,16 +213,46 @@ jobs:
           APP="Juro Paperless.app"
           codesign --force --deep --sign - --entitlements macos/Runner/Release.entitlements "build/macos/Build/Products/Release/$APP"
           codesign --verify --deep --strict "build/macos/Build/Products/Release/$APP"
+          codesign -d --entitlements - "build/macos/Build/Products/Release/$APP" 2>&1 | head -20
           mkdir -p dmg dist
           cp -R "build/macos/Build/Products/Release/$APP" dmg/
           ln -s /Applications dmg/Programme
-          hdiutil create -volname "Juro Paperless" -srcfolder dmg -ov -format UDZO "dist/juro-paperless-$V.dmg"
+          # create-dmg (MIT) in fester Version mit Prüfsumme: Hintergrund,
+          # Symbolpositionen und Fenstergrösse über Finder/AppleScript.
+          curl -fsSL "https://github.com/create-dmg/create-dmg/archive/refs/tags/v1.2.2.tar.gz" -o create-dmg.tar.gz
+          SOLL=$(awk '$2=="create-dmg-1.2.2.tar.gz"{print $1}' tool/pruefsummen.sha256)
+          echo "$SOLL  create-dmg.tar.gz" | shasum -a 256 -c -
+          mkdir -p cdmg && tar -xzf create-dmg.tar.gz -C cdmg --strip-components=1
+          # Hintergrund für normale und Retina-Bildschirme in einer TIFF.
+          tiffutil -cathidpicheck tool/dmg/hintergrund.png tool/dmg/hintergrund@2x.png -out hintergrund.tiff
+          # Volume-Symbol aus dem App-Symbol.
+          mkdir -p volume.iconset
+          for g in 16 32 128 256 512; do
+            sips -z $g $g assets/app_icon.png --out volume.iconset/icon_${g}x${g}.png >/dev/null
+            sips -z $((g*2)) $((g*2)) assets/app_icon.png --out volume.iconset/icon_${g}x${g}@2x.png >/dev/null
+          done
+          iconutil -c icns volume.iconset -o volume.icns
+          # 660 x 400 Inhalt; die Höhe enthält die Titelleiste (28 pt).
+          ./cdmg/create-dmg \
+            --volname "Juro Paperless" \
+            --volicon volume.icns \
+            --background hintergrund.tiff \
+            --window-pos 200 120 \
+            --window-size 660 428 \
+            --icon-size 128 \
+            --text-size 13 \
+            --icon "$APP" 165 200 \
+            --hide-extension "$APP" \
+            --icon "Programme" 495 200 \
+            --hdiutil-retries 10 \
+            "dist/juro-paperless-$V.dmg" dmg/
       - name: dmg prüfen
         run: |
           D="dist/juro-paperless-$V.dmg"
           hdiutil verify "$D"
           M=$(hdiutil attach -nobrowse -readonly "$D" | sed -n 's|.*\(/Volumes/.*\)|\1|p' | tail -1)
           test -x "$M/Juro Paperless.app/Contents/MacOS/Juro Paperless"
+          test -f "$M/.DS_Store" && test -f "$M/.VolumeIcon.icns" && test -L "$M/Programme"
           hdiutil detach "$M"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with: { name: macos, path: dist/, retention-days: 7 }

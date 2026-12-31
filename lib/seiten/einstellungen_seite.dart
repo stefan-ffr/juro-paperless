@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../protokoll.dart';
 import '../thema.dart';
 import '../zustand.dart';
 import 'einrichten_seite.dart';
@@ -51,6 +52,14 @@ class EinstellungenSeite extends StatelessWidget {
                 }
               },
             ),
+          ),
+        ),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.article_outlined),
+            title: const Text('Log öffnen'),
+            subtitle: Text(Protokoll.pfad),
+            onTap: Protokoll.oeffnen,
           ),
         ),
         Card(

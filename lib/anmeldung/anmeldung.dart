@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import '../konfiguration/konfiguration.dart';
+import '../protokoll.dart';
 import 'pkce.dart';
 import 'rueckweg.dart';
 
@@ -21,11 +23,69 @@ class SicherSpeicher implements GeheimSpeicher {
   /// Anmeldeschlüsselbund («login»), der ohne Team-ID geht.
   static const _s = FlutterSecureStorage(mOptions: MacOsOptions(usesDataProtectionKeychain: false));
 
-  @override
-  Future<String?> lesen(String schluessel) => _s.read(key: schluessel);
+  static const _limit = Duration(seconds: 8);
+
+  /// Hängt oder scheitert der Schlüsselbund (macOS, ad hoc signiert), gilt für
+  /// den Rest der Sitzung eine Datei nur für den Benutzer (0600) im
+  /// Application-Support-Ordner. Andere Systeme: Fehler weiterreichen.
+  bool _datei = false;
+
+  File get _f => File('${Platform.environment['HOME']}/Library/Application Support/net.juroct.paperless/geheim.json');
+
+  Map<String, dynamic> _lies() {
+    try {
+      return (jsonDecode(_f.readAsStringSync()) as Map).cast<String, dynamic>();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  void _schreibe(Map<String, dynamic> m) {
+    final f = _f;
+    f.parent.createSync(recursive: true);
+    if (!f.existsSync()) {
+      f.createSync();
+      Process.runSync('chmod', ['600', f.path]);
+    }
+    f.writeAsStringSync(jsonEncode(m));
+  }
+
+  Future<T> _keychain<T>(Future<T> Function() f, T Function() ersatz) async {
+    if (_datei) return ersatz();
+    try {
+      return await f().timeout(_limit);
+    } catch (e) {
+      if (!Platform.isMacOS) rethrow;
+      Protokoll.fehler('Schlüsselbund nicht nutzbar, Rückfall auf Datei (0600)', e);
+      _datei = true;
+      return ersatz();
+    }
+  }
 
   @override
-  Future<void> schreiben(String schluessel, String? wert) => wert == null ? _s.delete(key: schluessel) : _s.write(key: schluessel, value: wert);
+  Future<String?> lesen(String schluessel) async {
+    final r = await _keychain<String?>(() => _s.read(key: schluessel), () => _lies()[schluessel] as String?);
+    // Schlüsselbund leer, aber früher in die Datei gefallen: dort nachsehen.
+    if (r == null && Platform.isMacOS && !_datei) return _lies()[schluessel] as String?;
+    return r;
+  }
+
+  @override
+  Future<void> schreiben(String schluessel, String? wert) async {
+    await _keychain<void>(
+      () => wert == null ? _s.delete(key: schluessel) : _s.write(key: schluessel, value: wert),
+      () {
+        final m = _lies();
+        wert == null ? m.remove(schluessel) : m[schluessel] = wert;
+        _schreibe(m);
+      },
+    );
+    // Beim Abmelden auch Reste in der Rückfalldatei entfernen.
+    if (wert == null && Platform.isMacOS && !_datei && _f.existsSync()) {
+      final m = _lies();
+      if (m.remove(schluessel) != null) _schreibe(m);
+    }
+  }
 }
 
 class AnmeldungFehler implements Exception {

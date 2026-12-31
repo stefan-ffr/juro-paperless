@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -8,6 +9,7 @@ import 'package:juro_paperless/anmeldung/anmeldung.dart';
 import 'package:juro_paperless/api/api.dart';
 import 'package:juro_paperless/konfiguration/konfiguration.dart';
 import 'package:juro_paperless/seiten/geruest.dart';
+import 'package:juro_paperless/protokoll.dart';
 import 'package:juro_paperless/zustand.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -136,4 +138,66 @@ void main() {
     await z2.abmelden();
     expect(z2.fehler, isNull);
   });
+
+  test('Schlüsselspeicher wirft: Fehlerbildschirm statt Dauer-Spinner, «Erneut versuchen» geht', () async {
+    SharedPreferences.setMockInitialValues({'konfiguration': '{"server":"https://p.test","issuer":"https://s.test/o/x/"}'});
+    final kaputt = Speicher();
+    final kk = _KaputterSpeicher(kaputt);
+    final a = Anmeldung(konf: const ServerKonf(server: '', issuer: ''), client: profilAntwort, speicher: kk);
+    final z = AppZustand(
+      anmeldung: a,
+      api: PaperlessApi(anmeldung: a, client: profilAntwort),
+      konfSpeicher: KonfSpeicher(vorgabe: () async => '{"server":"https://p.test","issuer":"https://s.test/o/x/"}'),
+    );
+    await z.starten();
+    expect(z.phase, Phase.startfehler);
+    expect(z.startFehler, isNotEmpty);
+    kaputt.d['paperless.api_token'] = 'tok';
+    kaputt.d['paperless.server'] = 'https://p.test';
+    kk.kaputt = false;
+    await z.starten();
+    expect(z.phase, Phase.bereit);
+  });
+
+  test('Hängender Schlüsselspeicher: nach dem Zeitlimit Fehlerbildschirm', () {
+    SharedPreferences.setMockInitialValues({'konfiguration': '{"server":"https://p.test","issuer":"https://s.test/o/x/"}'});
+    fakeAsync((t) {
+      final a = Anmeldung(konf: const ServerKonf(server: '', issuer: ''), client: profilAntwort, speicher: _HaengenderSpeicher());
+      final z = AppZustand(
+        anmeldung: a,
+        api: PaperlessApi(anmeldung: a, client: profilAntwort),
+        konfSpeicher: KonfSpeicher(vorgabe: () async => '{"server":"https://p.test","issuer":"https://s.test/o/x/"}'),
+      );
+      z.starten();
+      t.elapse(const Duration(seconds: 60));
+      expect(z.phase, Phase.startfehler);
+      expect(z.startFehler, contains('zu lange'));
+    });
+  });
+
+  test('Protokoll: Tokens und JWTs werden unkenntlich gemacht', () {
+    final t = Protokoll.bereinigen('Authorization: Token abcdef1234567890 und eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJl code=abc123&state=x access_token":"geheimwert123"');
+    expect(t, isNot(contains('abcdef1234567890')));
+    expect(t, isNot(contains('eyJhbGci')));
+    expect(t, isNot(contains('abc123')));
+    expect(t, isNot(contains('geheimwert123')));
+    expect(t, contains('state=x'));
+  });
+}
+
+class _KaputterSpeicher implements GeheimSpeicher {
+  _KaputterSpeicher(this.innen);
+  final Speicher innen;
+  bool kaputt = true;
+  @override
+  Future<String?> lesen(String k) async => kaputt ? throw StateError('Schlüsselbund kaputt') : innen.lesen(k);
+  @override
+  Future<void> schreiben(String k, String? w) => innen.schreiben(k, w);
+}
+
+class _HaengenderSpeicher implements GeheimSpeicher {
+  @override
+  Future<String?> lesen(String k) => Completer<String?>().future;
+  @override
+  Future<void> schreiben(String k, String? w) async {}
 }
