@@ -151,6 +151,25 @@ void main() {
     expect(a.token, isNull);
   });
 
+  test('Konfigurationswechsel: Zustand wird vor dem ersten await umgestellt, laufendes Speichern landet nirgends', () async {
+    final c = MockClient((r) async => http.Response('', 200));
+    final sp = _Mem()..d['paperless.refresh_token'] = 'altes-refresh-123456'..d['paperless.api_token'] = 'alt-api-123456'..d['paperless.server'] = 'https://p.alt';
+    final a = Anmeldung(konf: const ServerKonf(server: 'https://p.alt', issuer: 'https://alt.test/o/x/'), client: c, speicher: sp);
+    await a.wiederherstellen();
+    final gen = a.sitzung;
+    expect(a.token, 'alt-api-123456');
+    final f = a.konfSetzen(const ServerKonf(server: 'https://p.neu', issuer: 'https://neu.test/o/x/'));
+    // Ohne await dazwischen: sofort neu.
+    expect(a.konf.server, 'https://p.neu');
+    expect(a.token, isNull);
+    expect(a.sitzung, isNot(gen));
+    // Eine parallele wiederherstellen() sieht ebenfalls nur den neuen Zustand und übernimmt kein altes Token.
+    expect(await a.wiederherstellen(), isFalse);
+    expect(a.token, isNull);
+    await f;
+    expect(sp.d, isEmpty);
+  });
+
   test('Protokoll: Ausnahmen werden nur als Typ beschrieben, api_token wird bereinigt', () {
     expect(Protokoll.beschreibe(const FormatException('Inhalt: {"api_token":"geheim123"}')), 'FormatException');
     expect(Protokoll.beschreibe(StateError('Token abc')), 'StateError');

@@ -259,14 +259,24 @@ class Anmeldung extends ChangeNotifier {
   /// Server und wird verworfen.
   Future<void> konfSetzen(ServerKonf k) async {
     final wechsel = _konf.server.isNotEmpty && (k.server != _konf.server || k.issuer != _konf.issuer);
-    if (wechsel) {
-      // Das Token gehört zu seiner Konfiguration: zuerst mit der ALTEN abmelden
-      // und widerrufen (abwarten, mit Zeitlimit), erst danach die neue setzen.
-      await abmelden(widerrufAbwarten: true);
-    }
+    // Alles Zustandsbezogene synchron, vor dem ersten await: Laufende anmelden()/
+    // wiederherstellen() sehen sofort die neue Generation und legen nichts
+    // beim falschen Server ab. Das alte Token und seine Konfiguration werden
+    // gemerkt, damit der Widerruf an den ALTEN Issuer geht.
+    final altKonf = _konf;
+    final altRefresh = wechsel ? _refresh : null;
     _generation++;
+    if (wechsel) {
+      _token = null;
+      _refresh = null;
+    }
     _konf = k;
     notifyListeners();
+    if (!wechsel) return;
+    await _speicher.schreiben(_kToken, null);
+    await _speicher.schreiben(_kRefresh, null);
+    await _speicher.schreiben(_kServer, null);
+    if (altRefresh != null) await _widerrufen(altKonf, altRefresh);
   }
 
   Future<bool> wiederherstellen() async {
