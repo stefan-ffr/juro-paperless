@@ -244,7 +244,6 @@ jobs:
             --icon "$APP" 165 200 \
             --hide-extension "$APP" \
             --icon "Programme" 495 200 \
-            --hdiutil-retries 10 \
             "dist/juro-paperless-$V.dmg" dmg/
       - name: dmg prüfen
         run: |
