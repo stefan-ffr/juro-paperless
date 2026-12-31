@@ -187,6 +187,17 @@ void main() {
     expect(a.token, isNull);
   });
 
+  test('Abmelden: scheitert das Löschen, wird «Abmeldung unvollständig» geworfen, Zustand im Speicher ist weg, alle Schlüssel versucht', () async {
+    final c = MockClient((r) async => http.Response('', 200));
+    final sp = _Kaputt()..d['paperless.refresh_token'] = 'r-123456789'..d['paperless.api_token'] = 't-123456789'..d['paperless.server'] = 'https://p.test'..d['paperless.issuer'] = 'https://s.test/application/o/paperless-app/';
+    final a = Anmeldung(konf: const ServerKonf(server: 'https://p.test', issuer: 'https://s.test/application/o/paperless-app/'), client: c, speicher: sp);
+    await a.wiederherstellen();
+    sp.kaputt = true;
+    await expectLater(a.abmelden(), throwsA(isA<AnmeldungFehler>().having((e) => e.meldung, 'meldung', contains('Abmeldung unvollständig'))));
+    expect(a.token, isNull);
+    expect(sp.versucht, containsAll(['paperless.api_token', 'paperless.refresh_token', 'paperless.server', 'paperless.issuer']));
+  });
+
   test('Token gehört zu Server UND Issuer: anderer oder fehlender Issuer verwirft es', () async {
     for (final gespeichert in <String?>['https://andere.test/application/o/paperless-app/', null]) {
       final sp = _Mem()..d['paperless.api_token'] = 't'..d['paperless.refresh_token'] = 'r'..d['paperless.server'] = 'https://p.test';
@@ -217,6 +228,10 @@ class _Mem implements GeheimSpeicher {
 
 class _Kaputt extends _Mem {
   bool kaputt = false;
+  final List<String> versucht = [];
   @override
-  Future<void> schreiben(String k, String? w) => kaputt && w == null ? Future.error(StateError('Löschen scheitert')) : super.schreiben(k, w);
+  Future<void> schreiben(String k, String? w) {
+    if (w == null) versucht.add(k);
+    return kaputt && w == null ? Future.error(StateError('Löschen scheitert')) : super.schreiben(k, w);
+  }
 }

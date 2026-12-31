@@ -279,19 +279,28 @@ class Anmeldung extends ChangeNotifier {
     final widerruf = altRefresh == null ? null : _widerrufen(altKonf, altRefresh);
     try {
       await _speicherLeeren();
+    } on AnmeldungFehler {
+      // Alte Werte gehören zum alten Server/Issuer und werden bei Abweichung nie verwendet.
     } finally {
       if (widerruf != null) await widerruf;
     }
   }
 
-  /// Alle gespeicherten Werte löschen, jedes Löschen einzeln abgesichert.
+  /// Alle gespeicherten Werte löschen, jedes Löschen einzeln abgesichert. Der
+  /// erste Fehler wird gemerkt und nach der Schleife geworfen: Es darf nicht
+  /// nach Erfolg aussehen, wenn etwas im Speicher zurückbleibt.
   Future<void> _speicherLeeren() async {
+    Object? erster;
     for (final k in [_kToken, _kRefresh, _kServer, _kIssuer]) {
       try {
         await _speicher.schreiben(k, null);
       } catch (e) {
         Protokoll.fehler('Löschen im Speicher gescheitert', e);
+        erster ??= e;
       }
+    }
+    if (erster != null) {
+      throw const AnmeldungFehler('Abmeldung unvollständig: Gespeicherte Anmeldedaten konnten nicht gelöscht werden.', code: 'abmeldung_unvollstaendig');
     }
   }
 
@@ -305,7 +314,11 @@ class Anmeldung extends ChangeNotifier {
     if (gen != _generation) return false;
     // Token gehört zu Server UND Issuer; fehlt der Issuer (ältere Version), gilt es als abweichend.
     if (server != _konf.server || issuer != _konf.issuer) {
-      await _speicherLeeren();
+      try {
+        await _speicherLeeren();
+      } on AnmeldungFehler {
+        // Werte bleiben unbenutzt; das Löschen wird beim nächsten Start wiederholt.
+      }
       return false;
     }
     _token = t;
@@ -391,7 +404,11 @@ class Anmeldung extends ChangeNotifier {
     await _speicher.schreiben(_kIssuer, konf.issuer);
     // Hat sich währenddessen etwas geändert, räumt abmelden() auf.
     if (gen != _generation) {
-      await _speicherLeeren();
+      try {
+        await _speicherLeeren();
+      } on AnmeldungFehler {
+        // abmelden() meldet den Fehler selbst
+      }
       _gueltig(gen);
     }
   }

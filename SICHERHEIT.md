@@ -36,3 +36,13 @@ Nicht abgedeckt (Restrisiko):
   Papierkorb gelegter Pfad im Besitz desselben Nutzers ist (wiederherstellbar; kein Löschen, keine
   Codeausführung, kein Upload unter fremdem Konto).
 - Die Handle-Prüfungen unter macOS und Windows sind nur in CI übersetzt, nicht auf echten Geräten getestet.
+
+## Anmeldedaten beim Abmelden
+
+- Der Widerruf des Refresh-Tokens startet vor dem Löschen und geht immer an den Issuer der alten Konfiguration.
+- Tokens werden mit Server und Issuer gespeichert und bei Abweichung verworfen.
+- Scheitert das Löschen im Speicher, zeigt die App «Abmeldung unvollständig»; der Zustand im Arbeitsspeicher ist weg.
+- Eine Sperrmarke, die `wiederherstellen()` alte Werte ignorieren und das Löschen beim Start wiederholen lässt, gibt es nur auf macOS
+  (`SicherSpeicher`). Auf Windows und Linux fehlt sie: Ein Schlüsselbund-Löschfehler bleibt dort bis zur nächsten Abmeldung
+  bestehen, die gespeicherten Werte gehören aber weiterhin zu Server und Issuer und werden bei Abweichung verworfen. Der
+  Aufwand für eine plattformübergreifende Marke steht nicht im Verhältnis zum Risiko.
