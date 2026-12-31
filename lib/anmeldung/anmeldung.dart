@@ -17,73 +17,158 @@ abstract class GeheimSpeicher {
   Future<void> schreiben(String schluessel, String? wert);
 }
 
-class SicherSpeicher implements GeheimSpeicher {
+/// Zugriff auf den Schlüsselbund des Systems; in Tests ersetzbar.
+abstract class Schluesselbund {
+  Future<String?> lesen(String k);
+  Future<void> schreiben(String k, String w);
+  Future<void> loeschen(String k);
+}
+
+class SystemSchluesselbund implements Schluesselbund {
   /// macOS: der Data-Protection-Keychain verlangt ein Entitlement mit
   /// Apple-Team-ID; die ad-hoc signierte App bekäme sonst -34018. Deshalb der
-  /// Anmeldeschlüsselbund («login»), der ohne Team-ID geht.
+  /// Anmeldeschlüsselbund («login»), der ohne Team-ID und ohne
+  /// keychain-access-groups geht.
   static const _s = FlutterSecureStorage(mOptions: MacOsOptions(usesDataProtectionKeychain: false));
 
-  static const _limit = Duration(seconds: 8);
+  @override
+  Future<String?> lesen(String k) => _s.read(key: k);
+  @override
+  Future<void> schreiben(String k, String w) => _s.write(key: k, value: w);
+  @override
+  Future<void> loeschen(String k) => _s.delete(key: k);
+}
 
-  /// Hängt oder scheitert der Schlüsselbund (macOS, ad hoc signiert), gilt für
-  /// den Rest der Sitzung eine Datei nur für den Benutzer (0600) im
-  /// Application-Support-Ordner. Andere Systeme: Fehler weiterreichen.
-  bool _datei = false;
+/// Schlüsselspeicher des Systems. Es gibt NIE einen Klartext-Rückfall auf die
+/// Platte: Auf macOS bleiben die Tokens im Arbeitsspeicher, wenn der
+/// Schlüsselbund hängt oder scheitert (neue Anmeldung nach dem Neustart, mit
+/// Hinweis). Scheitert dort das Löschen, hält eine Sperrmarke (Datei ohne
+/// Geheimnis) alte Werte vom Lesen ab, bis das Löschen gelingt.
+class SicherSpeicher implements GeheimSpeicher {
+  SicherSpeicher({Schluesselbund? bund, Directory? ordner, bool? macos, this.limit = const Duration(seconds: 8)})
+      : _bund = bund ?? SystemSchluesselbund(),
+        _macos = macos ?? Platform.isMacOS,
+        _ordner = ordner ?? Directory('${Platform.environment['HOME']}/Library/Application Support/net.juroct.paperless');
 
-  File get _f => File('${Platform.environment['HOME']}/Library/Application Support/net.juroct.paperless/geheim.json');
+  final Schluesselbund _bund;
+  final bool _macos;
+  final Directory _ordner;
+  final Duration limit;
 
-  Map<String, dynamic> _lies() {
-    try {
-      return (jsonDecode(_f.readAsStringSync()) as Map).cast<String, dynamic>();
-    } catch (_) {
-      return {};
-    }
+  static const _alle = ['paperless.api_token', 'paperless.refresh_token', 'paperless.server'];
+  final Map<String, String> _mem = {};
+  bool _nurSpeicher = false;
+  bool _vorbereitet = false;
+
+  /// Hinweistext, wenn der Schlüsselbund nicht nutzbar ist.
+  String? warnung;
+
+  File get _marke => File('${_ordner.path}/abgemeldet');
+  File get _alt => File('${_ordner.path}/geheim.json');
+
+  void _bundDefekt(Object e) {
+    _nurSpeicher = true;
+    warnung = 'Der Schlüsselbund ist nicht nutzbar. Sie bleiben nur bis zum Beenden der App angemeldet und müssen sich danach neu anmelden.';
+    Protokoll.fehler('Schlüsselbund nicht nutzbar, Tokens nur im Arbeitsspeicher', e);
   }
 
-  void _schreibe(Map<String, dynamic> m) {
-    final f = _f;
-    f.parent.createSync(recursive: true);
-    if (!f.existsSync()) {
-      f.createSync();
-      Process.runSync('chmod', ['600', f.path]);
-    }
-    f.writeAsStringSync(jsonEncode(m));
-  }
-
-  Future<T> _keychain<T>(Future<T> Function() f, T Function() ersatz) async {
-    if (_datei) return ersatz();
+  /// Einmalig beim ersten Zugriff (macOS): Sperrmarke abarbeiten bzw. eine
+  /// Rückfalldatei früherer Versionen in den Schlüsselbund übernehmen und löschen.
+  Future<void> _vorbereiten() async {
+    if (_vorbereitet) return;
+    _vorbereitet = true;
+    if (!_macos) return;
     try {
-      return await f().timeout(_limit);
+      if (_marke.existsSync()) {
+        for (final k in _alle) {
+          await _bund.loeschen(k).timeout(limit);
+        }
+        _marke.deleteSync();
+        Protokoll.info('Sperrmarke: alte Werte aus dem Schlüsselbund gelöscht');
+      } else if (_alt.existsSync()) {
+        try {
+          final m = (jsonDecode(_alt.readAsStringSync()) as Map).cast<String, dynamic>();
+          for (final e in m.entries) {
+            if (_alle.contains(e.key) && e.value is String) await _bund.schreiben(e.key, e.value as String).timeout(limit);
+          }
+          Protokoll.info('Rückfalldatei in den Schlüsselbund übernommen');
+        } catch (e) {
+          Protokoll.fehler('Rückfalldatei verworfen', e);
+        }
+      }
     } catch (e) {
-      if (!Platform.isMacOS) rethrow;
-      Protokoll.fehler('Schlüsselbund nicht nutzbar, Rückfall auf Datei (0600)', e);
-      _datei = true;
-      return ersatz();
+      _bundDefekt(e);
+    }
+    _altSicherLoeschen();
+  }
+
+  void _altSicherLoeschen() {
+    try {
+      if (!_alt.existsSync()) return;
+      final n = _alt.lengthSync();
+      _alt.writeAsBytesSync(List.filled(n, 0), flush: true);
+      _alt.deleteSync();
+      Protokoll.info('Alte Rückfalldatei gelöscht');
+    } catch (e) {
+      Protokoll.fehler('Alte Rückfalldatei nicht löschbar', e);
+    }
+  }
+
+  void _markeSetzen() {
+    try {
+      _ordner.createSync(recursive: true);
+      _marke.writeAsStringSync('Abgemeldet: alte Schlüsselbund-Werte nicht verwenden, Löschen wiederholen.\n');
+    } catch (e) {
+      Protokoll.fehler('Sperrmarke nicht schreibbar', e);
     }
   }
 
   @override
   Future<String?> lesen(String schluessel) async {
-    final r = await _keychain<String?>(() => _s.read(key: schluessel), () => _lies()[schluessel] as String?);
-    // Schlüsselbund leer, aber früher in die Datei gefallen: dort nachsehen.
-    if (r == null && Platform.isMacOS && !_datei) return _lies()[schluessel] as String?;
-    return r;
+    await _vorbereiten();
+    if (_macos && (_nurSpeicher || _marke.existsSync())) return _mem[schluessel];
+    try {
+      return await _bund.lesen(schluessel).timeout(limit);
+    } catch (e) {
+      if (!_macos) rethrow;
+      _bundDefekt(e);
+      return _mem[schluessel];
+    }
   }
 
   @override
   Future<void> schreiben(String schluessel, String? wert) async {
-    await _keychain<void>(
-      () => wert == null ? _s.delete(key: schluessel) : _s.write(key: schluessel, value: wert),
-      () {
-        final m = _lies();
-        wert == null ? m.remove(schluessel) : m[schluessel] = wert;
-        _schreibe(m);
-      },
-    );
-    // Beim Abmelden auch Reste in der Rückfalldatei entfernen.
-    if (wert == null && Platform.isMacOS && !_datei && _f.existsSync()) {
-      final m = _lies();
-      if (m.remove(schluessel) != null) _schreibe(m);
+    await _vorbereiten();
+    if (wert == null) {
+      _mem.remove(schluessel);
+      if (_macos && _nurSpeicher) {
+        // Schlüsselbund unerreichbar: später löschen, bis dahin nichts Altes lesen.
+        _markeSetzen();
+        return;
+      }
+      try {
+        await _bund.loeschen(schluessel).timeout(limit);
+      } catch (e) {
+        if (!_macos) rethrow;
+        _bundDefekt(e);
+        _markeSetzen();
+      }
+      return;
+    }
+    _mem[schluessel] = wert;
+    if (!_macos) return _bund.schreiben(schluessel, wert).timeout(limit);
+    if (_nurSpeicher) return;
+    try {
+      if (_marke.existsSync()) {
+        // Erst alte Werte entfernen, damit die Sperrmarke danach wegfallen darf.
+        for (final k in _alle) {
+          await _bund.loeschen(k).timeout(limit);
+        }
+        _marke.deleteSync();
+      }
+      await _bund.schreiben(schluessel, wert).timeout(limit);
+    } catch (e) {
+      _bundDefekt(e);
     }
   }
 }
@@ -219,8 +304,38 @@ class Anmeldung extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Hinweis, falls der Schlüsselbund nicht nutzbar ist (Tokens nur im Arbeitsspeicher).
+  String? get speicherWarnung => switch (_speicher) {
+        final SicherSpeicher s => s.warnung,
+        _ => null,
+      };
+
+  /// Refresh-Token beim Anbieter widerrufen (`revocation_endpoint`, bei authentik
+  /// `/application/o/revoke/`); beste Anstrengung, nie blockierend.
+  Future<void> _widerrufen(ServerKonf konf, String refresh) async {
+    try {
+      Uri? ziel;
+      final basis = konf.issuerUri;
+      if (basis == null) return;
+      try {
+        final pfad = basis.path.endsWith('/') ? basis.path : '${basis.path}/';
+        final a = await _client.get(basis.replace(path: '$pfad.well-known/openid-configuration')).timeout(const Duration(seconds: 5));
+        if (a.statusCode == 200) ziel = Uri.tryParse('${(jsonDecode(utf8.decode(a.bodyBytes)) as Map)['revocation_endpoint']}');
+      } catch (_) {}
+      ziel ??= basis.replace(path: '/application/o/revoke/');
+      if (ziel.scheme != 'https') return;
+      final r = await _client.post(ziel, body: {'token': refresh, 'token_type_hint': 'refresh_token', 'client_id': konf.clientId}).timeout(const Duration(seconds: 5));
+      Protokoll.info('Refresh-Token widerrufen (HTTP ${r.statusCode})');
+    } catch (e) {
+      Protokoll.info('Widerruf des Refresh-Tokens nicht möglich: ${e.runtimeType}');
+    }
+  }
+
   Future<void> abmelden() async {
     _generation++;
+    final altesRefresh = _refresh;
+    final altKonf = _konf;
+    if (altesRefresh != null) unawaited(_widerrufen(altKonf, altesRefresh));
     _token = null;
     _refresh = null;
     await _speicher.schreiben(_kToken, null);

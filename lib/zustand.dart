@@ -98,6 +98,9 @@ class AppZustand extends ChangeNotifier {
     _syncGeaendert();
   }
 
+  /// Hinweis, wenn der Schlüsselbund nicht nutzbar ist.
+  String? get speicherWarnung => anmeldung.speicherWarnung;
+
   /// Text des Startfehlers (Phase [Phase.startfehler]).
   String? startFehler;
 

@@ -33,6 +33,7 @@ class AnmeldenSeite extends StatelessWidget {
                     label: Text(zustand.beschaeftigt ? 'Warte auf den Browser …' : 'Im Browser anmelden'),
                   ),
                   if (zustand.fehler != null) Padding(padding: const EdgeInsets.only(top: 14), child: Text(zustand.fehler!, textAlign: TextAlign.center, style: TextStyle(color: cs.error))),
+                  if (zustand.speicherWarnung != null) Padding(padding: const EdgeInsets.only(top: 14), child: Text(zustand.speicherWarnung!, textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant))),
                   const SizedBox(height: 8),
                   TextButton(onPressed: zustand.beschaeftigt ? null : () => zustand.phaseEinrichten(), child: const Text('Server ändern')),
                 ],

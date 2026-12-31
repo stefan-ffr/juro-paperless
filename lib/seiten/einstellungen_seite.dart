@@ -18,6 +18,7 @@ class EinstellungenSeite extends StatelessWidget {
       children: [
         Text('Einstellungen', style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 16),
+        if (zustand.speicherWarnung != null) Card(child: ListTile(leading: const Icon(Icons.warning_amber_outlined), title: Text(zustand.speicherWarnung!))),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
